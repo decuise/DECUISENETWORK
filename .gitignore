@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Builds
+dist/
+build/
+.wrangler/
+target/
+
+# Environment files
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Raw design mockup exports
+stitch_decuise_food_delivery_platform*/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db

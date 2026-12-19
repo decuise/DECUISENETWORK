@@ -1,0 +1,614 @@
+use crate::auth::authenticate_request;
+use crate::domain::models::{OrderStatus, PlatformSettings, UserRole};
+use crate::domain::pricing::{calculate_order_totals, CouponSpec, PricedAddon, PricedLineItem};
+use crate::domain::state_machine::validate_order_transition;
+use crate::realtime::{publish_event, RealtimeEvent};
+use crate::utils::{d1_int, get_d1, json_err, json_ok, new_id, now_utc, val_bool, val_i64, val_str};
+use serde::Deserialize;
+use std::collections::HashMap;
+use worker::*;
+
+#[derive(Deserialize)]
+pub struct CartItemReq {
+    pub menu_item_id: String,
+    pub variant_id: Option<String>,
+    pub addon_ids: Vec<String>,
+    pub quantity: i64,
+    pub instructions: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CartCalculateReq {
+    pub restaurant_id: String,
+    pub items: Vec<CartItemReq>,
+    pub coupon_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PlaceOrderReq {
+    pub restaurant_id: String,
+    pub items: Vec<CartItemReq>,
+    pub delivery_address_id: String,
+    pub payment_method: String,
+    pub coupon_code: Option<String>,
+    pub special_instructions: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+async fn load_platform_settings(db: &D1Database) -> PlatformSettings {
+    if let Ok(Some(row)) = db
+        .prepare("SELECT value_json FROM platform_settings WHERE key = 'config' LIMIT 1")
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+    {
+        if let Ok(cfg) = serde_json::from_str::<PlatformSettings>(&val_str(row.get("value_json"))) {
+            return cfg;
+        }
+    }
+    PlatformSettings::default()
+}
+
+async fn price_cart_items(
+    db: &D1Database,
+    restaurant_id: &str,
+    items: &[CartItemReq],
+) -> std::result::Result<Vec<PricedLineItem>, (u16, &'static str, String)> {
+    if items.is_empty() {
+        return Err((400, "EMPTY_CART", "Cart cannot be empty".into()));
+    }
+
+    let mut priced = Vec::new();
+    for item in items {
+        if item.quantity <= 0 || item.quantity > 50 {
+            return Err((400, "INVALID_QUANTITY", "Quantity must be between 1 and 50".into()));
+        }
+
+        let row = db
+            .prepare("SELECT id, name, price_minor, is_available FROM menu_items WHERE id = ?1 AND restaurant_id = ?2 LIMIT 1")
+            .bind(&[item.menu_item_id.clone().into(), restaurant_id.into()])
+            .map_err(|e| (500, "DB_ERROR", e.to_string()))?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await
+            .map_err(|e| (500, "DB_ERROR", e.to_string()))?
+            .ok_or((404, "ITEM_NOT_FOUND", format!("Menu item {} not found", item.menu_item_id)))?;
+
+        if !val_bool(row.get("is_available")) {
+            return Err((400, "ITEM_UNAVAILABLE", format!("{} is currently unavailable", val_str(row.get("name")))));
+        }
+
+        let mut unit_price = val_i64(row.get("price_minor"));
+        let mut variant_name = None;
+
+        if let Some(vid) = &item.variant_id {
+            if !vid.is_empty() {
+                let vrow = db
+                    .prepare("SELECT name, price_delta_minor FROM menu_item_variants WHERE id = ?1 AND menu_item_id = ?2 LIMIT 1")
+                    .bind(&[vid.clone().into(), item.menu_item_id.clone().into()])
+                    .map_err(|e| (500, "DB_ERROR", e.to_string()))?
+                    .first::<HashMap<String, serde_json::Value>>(None)
+                    .await
+                    .map_err(|e| (500, "DB_ERROR", e.to_string()))?
+                    .ok_or((400, "INVALID_VARIANT", "Invalid menu item variant".into()))?;
+                unit_price += val_i64(vrow.get("price_delta_minor"));
+                variant_name = Some(val_str(vrow.get("name")));
+            }
+        }
+
+        let mut addons = Vec::new();
+        for aid in &item.addon_ids {
+            let arow = db
+                .prepare("SELECT id, name, price_minor FROM menu_addons WHERE id = ?1 AND menu_item_id = ?2 AND is_available = 1 LIMIT 1")
+                .bind(&[aid.clone().into(), item.menu_item_id.clone().into()])
+                .map_err(|e| (500, "DB_ERROR", e.to_string()))?
+                .first::<HashMap<String, serde_json::Value>>(None)
+                .await
+                .map_err(|e| (500, "DB_ERROR", e.to_string()))?;
+            if let Some(ar) = arow {
+                let ap = val_i64(ar.get("price_minor"));
+                unit_price += ap;
+                addons.push(PricedAddon {
+                    id: val_str(ar.get("id")),
+                    name: val_str(ar.get("name")),
+                    price_minor: ap,
+                });
+            }
+        }
+
+        priced.push(PricedLineItem {
+            menu_item_id: item.menu_item_id.clone(),
+            name: val_str(row.get("name")),
+            variant_id: item.variant_id.clone(),
+            variant_name,
+            addons,
+            quantity: item.quantity,
+            unit_price_minor: unit_price,
+            line_total_minor: unit_price * item.quantity,
+            instructions: item.instructions.clone(),
+        });
+    }
+
+    Ok(priced)
+}
+
+async fn load_coupon(db: &D1Database, code: Option<&str>) -> Option<CouponSpec> {
+    let raw = code?.trim().to_uppercase();
+    if raw.is_empty() {
+        return None;
+    }
+    let row = db
+        .prepare("SELECT code, discount_type, discount_value, min_order_minor, max_discount_minor FROM coupons WHERE UPPER(code) = ?1 AND is_active = 1 LIMIT 1")
+        .bind(&[raw.into()])
+        .ok()?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+        .ok()??;
+
+    Some(CouponSpec {
+        code: val_str(row.get("code")),
+        discount_type: val_str(row.get("discount_type")),
+        discount_value: val_i64(row.get("discount_value")),
+        min_order_minor: val_i64(row.get("min_order_minor")),
+        max_discount_minor: row.get("max_discount_minor").and_then(|v| v.as_i64()),
+    })
+}
+
+pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
+    let body: CartCalculateReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid cart payload"),
+    };
+    let db = get_d1(env)?;
+
+    let rest = db
+        .prepare("SELECT id, packaging_fee_minor, is_open, status FROM restaurants WHERE id = ?1 LIMIT 1")
+        .bind(&[body.restaurant_id.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(rest_row) = rest else {
+        return json_err(404, "RESTAURANT_NOT_FOUND", "Restaurant not found");
+    };
+
+    let priced = match price_cart_items(&db, &body.restaurant_id, &body.items).await {
+        Ok(p) => p,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+
+    let settings = load_platform_settings(&db).await;
+    let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
+    let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
+
+    let totals = calculate_order_totals(
+        &priced,
+        pkg_fee,
+        settings.default_delivery_fee_minor,
+        settings.platform_fee_minor,
+        settings.tax_bps,
+        coupon.as_ref(),
+    );
+
+    json_ok(
+        serde_json::json!({
+            "restaurant_id": body.restaurant_id,
+            "items": priced,
+            "subtotal_minor": totals.subtotal_minor,
+            "restaurant_charges_minor": totals.restaurant_charges_minor,
+            "delivery_fee_minor": totals.delivery_fee_minor,
+            "platform_fee_minor": totals.platform_fee_minor,
+            "tax_minor": totals.tax_minor,
+            "discount_minor": totals.discount_minor,
+            "total_minor": totals.total_minor,
+            "applied_coupon": coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code),
+            "currency": settings.currency
+        }),
+        200,
+    )
+}
+
+pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if user.role != UserRole::Customer {
+        return json_err(403, "FORBIDDEN", "Only customers can place orders");
+    }
+
+    let header_idem = req.headers().get("Idempotency-Key").ok().flatten();
+    let body: PlaceOrderReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid order payload"),
+    };
+
+    let idempotency_key = body
+        .idempotency_key
+        .clone()
+        .or(header_idem)
+        .unwrap_or_else(|| new_id("idem"));
+
+    let db = get_d1(env)?;
+
+    // Idempotency check
+    if let Some(existing) = db
+        .prepare("SELECT id, order_number, status, total_minor FROM orders WHERE idempotency_key = ?1 LIMIT 1")
+        .bind(&[idempotency_key.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?
+    {
+        return json_ok(existing, 200);
+    }
+
+    let rest = db
+        .prepare("SELECT id, name, packaging_fee_minor, min_order_minor, is_open, is_delivery_enabled, status FROM restaurants WHERE id = ?1 LIMIT 1")
+        .bind(&[body.restaurant_id.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(rest_row) = rest else {
+        return json_err(404, "RESTAURANT_NOT_FOUND", "Restaurant not found");
+    };
+    if val_str(rest_row.get("status")) != "ACTIVE" || !val_bool(rest_row.get("is_open")) {
+        return json_err(400, "RESTAURANT_CLOSED", "Restaurant is currently closed or inactive");
+    }
+
+    let addr = db
+        .prepare("SELECT line1, line2, city, state, postal_code, delivery_instructions FROM user_addresses WHERE id = ?1 AND user_id = ?2 LIMIT 1")
+        .bind(&[body.delivery_address_id.clone().into(), user.id.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(addr_row) = addr else {
+        return json_err(400, "INVALID_ADDRESS", "Selected delivery address not found");
+    };
+    let address_snapshot = format!(
+        "{}, {}, {} {}",
+        val_str(addr_row.get("line1")),
+        val_str(addr_row.get("city")),
+        val_str(addr_row.get("state")),
+        val_str(addr_row.get("postal_code"))
+    );
+
+    let priced = match price_cart_items(&db, &body.restaurant_id, &body.items).await {
+        Ok(p) => p,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+
+    let settings = load_platform_settings(&db).await;
+    let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
+    let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
+    let totals = calculate_order_totals(
+        &priced,
+        pkg_fee,
+        settings.default_delivery_fee_minor,
+        settings.platform_fee_minor,
+        settings.tax_bps,
+        coupon.as_ref(),
+    );
+
+    let min_order = val_i64(rest_row.get("min_order_minor")).max(settings.min_order_minor);
+    if totals.subtotal_minor < min_order {
+        return json_err(400, "MIN_ORDER_NOT_MET", "Subtotal is below the minimum order amount");
+    }
+
+    if body.payment_method == "CASH_ON_DELIVERY" {
+        if !settings.cod_enabled {
+            return json_err(400, "COD_DISABLED", "Cash on Delivery is currently disabled by Admin");
+        }
+        if totals.total_minor > settings.cod_max_order_minor {
+            return json_err(400, "COD_LIMIT_EXCEEDED", "Order total exceeds maximum Cash on Delivery limit");
+        }
+    }
+
+    let order_id = new_id("ord");
+    let order_number = format!("DEC-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let now = now_utc();
+    let payment_status = "PENDING";
+
+    db.prepare(
+        "INSERT INTO orders (id, order_number, idempotency_key, customer_id, restaurant_id, status, payment_status, payment_method, delivery_address_snapshot, subtotal_minor, restaurant_charges_minor, delivery_fee_minor, platform_fee_minor, tax_minor, discount_minor, total_minor, currency, coupon_code, special_instructions, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)"
+    )
+    .bind(&[
+        order_id.clone().into(),
+        order_number.clone().into(),
+        idempotency_key.into(),
+        user.id.clone().into(),
+        body.restaurant_id.clone().into(),
+        payment_status.into(),
+        body.payment_method.clone().into(),
+        address_snapshot.into(),
+        d1_int(totals.subtotal_minor).into(),
+        d1_int(totals.restaurant_charges_minor).into(),
+        d1_int(totals.delivery_fee_minor).into(),
+        d1_int(totals.platform_fee_minor).into(),
+        d1_int(totals.tax_minor).into(),
+        d1_int(totals.discount_minor).into(),
+        d1_int(totals.total_minor).into(),
+        settings.currency.clone().into(),
+        coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code).unwrap_or_default().into(),
+        body.special_instructions.unwrap_or_default().into(),
+        now.clone().into(),
+    ])?
+    .run()
+    .await?;
+
+    for item in &priced {
+        let oi_id = new_id("oi");
+        db.prepare(
+            "INSERT INTO order_items (id, order_id, menu_item_id, item_name, variant_id, variant_name, quantity, unit_price_minor, total_price_minor, instructions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        )
+        .bind(&[
+            oi_id.clone().into(),
+            order_id.clone().into(),
+            item.menu_item_id.clone().into(),
+            item.name.clone().into(),
+            crate::utils::d1_opt_str(item.variant_id.as_deref()),
+            item.variant_name.clone().unwrap_or_default().into(),
+            d1_int(item.quantity).into(),
+            d1_int(item.unit_price_minor).into(),
+            d1_int(item.line_total_minor).into(),
+            item.instructions.clone().unwrap_or_default().into(),
+        ])?
+        .run()
+        .await?;
+
+        for addon in &item.addons {
+            let oia_id = new_id("oia");
+            db.prepare("INSERT INTO order_item_addons (id, order_item_id, addon_id, addon_name, price_minor) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .bind(&[oia_id.into(), oi_id.clone().into(), addon.id.clone().into(), addon.name.clone().into(), d1_int(addon.price_minor).into()])?
+                .run()
+                .await?;
+        }
+    }
+
+    let hist_id = new_id("osh");
+    db.prepare(
+        "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, changed_by_role, note, created_at)
+         VALUES (?1, ?2, NULL, 'PENDING', ?3, 'CUSTOMER', 'Order placed', ?4)"
+    )
+    .bind(&[hist_id.into(), order_id.clone().into(), user.id.clone().into(), now.clone().into()])?
+    .run()
+    .await?;
+
+    if body.payment_method == "CASH_ON_DELIVERY" {
+        let cod_pay_id = new_id("pay");
+        let cod_idem = format!("cod_{order_id}");
+        db.prepare(
+            "INSERT INTO payments (id, order_id, customer_id, amount_minor, currency, method, status, provider, idempotency_key, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'CASH_ON_DELIVERY', 'PENDING', 'cod', ?6, ?7, ?7)"
+        )
+        .bind(&[
+            cod_pay_id.into(),
+            order_id.clone().into(),
+            user.id.clone().into(),
+            d1_int(totals.total_minor).into(),
+            settings.currency.clone().into(),
+            cod_idem.into(),
+            now.clone().into(),
+        ])?
+        .run()
+        .await?;
+    }
+
+    let event = RealtimeEvent {
+        event_type: "ORDER_CREATED".to_string(),
+        order_id: Some(order_id.clone()),
+        restaurant_id: Some(body.restaurant_id.clone()),
+        rider_id: None,
+        customer_id: Some(user.id),
+        payload: serde_json::json!({ "order_number": order_number, "total_minor": totals.total_minor }),
+        timestamp: now,
+    };
+    publish_event(env, &format!("restaurant:{}", body.restaurant_id), event.clone()).await;
+    publish_event(env, "admin:live", event).await;
+
+    json_ok(
+        serde_json::json!({
+            "id": order_id,
+            "order_number": order_number,
+            "status": "PENDING",
+            "payment_status": payment_status,
+            "total_minor": totals.total_minor,
+            "currency": settings.currency
+        }),
+        201,
+    )
+}
+
+pub async fn list_orders(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let db = get_d1(env)?;
+
+    let res = match user.role {
+        UserRole::Customer => {
+            db.prepare(
+                "SELECT o.*, r.name as restaurant_name FROM orders o JOIN restaurants r ON o.restaurant_id = r.id WHERE o.customer_id = ?1 ORDER BY o.created_at DESC LIMIT 50"
+            )
+            .bind(&[user.id.into()])?
+            .all()
+            .await?
+        }
+        UserRole::RestaurantOwner | UserRole::RestaurantStaff => {
+            let Some(rest_id) = user.restaurant_id else {
+                return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+            };
+            db.prepare(
+                "SELECT o.*, u.full_name as customer_name, u.phone as customer_phone FROM orders o JOIN users u ON o.customer_id = u.id WHERE o.restaurant_id = ?1 ORDER BY o.created_at DESC LIMIT 100"
+            )
+            .bind(&[rest_id.into()])?
+            .all()
+            .await?
+        }
+        UserRole::Rider => {
+            let Some(rider_id) = user.rider_id else {
+                return json_err(403, "NO_RIDER", "No rider profile");
+            };
+            db.prepare(
+                "SELECT o.*, r.name as restaurant_name FROM orders o JOIN restaurants r ON o.restaurant_id = r.id WHERE o.rider_id = ?1 ORDER BY o.created_at DESC LIMIT 50"
+            )
+            .bind(&[rider_id.into()])?
+            .all()
+            .await?
+        }
+        r if r.is_admin() => {
+            db.prepare(
+                "SELECT o.*, r.name as restaurant_name, u.full_name as customer_name FROM orders o JOIN restaurants r ON o.restaurant_id = r.id JOIN users u ON o.customer_id = u.id ORDER BY o.created_at DESC LIMIT 100"
+            )
+            .all()
+            .await?
+        }
+        _ => return json_err(403, "FORBIDDEN", "Access denied"),
+    };
+
+    json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+}
+
+pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let db = get_d1(env)?;
+
+    let order = db
+        .prepare(
+            "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
+                    cu.full_name as customer_name, cu.phone as customer_phone,
+                    ru.full_name as rider_name, ru.phone as rider_phone
+             FROM orders o
+             JOIN restaurants r ON o.restaurant_id = r.id
+             JOIN users cu ON o.customer_id = cu.id
+             LEFT JOIN riders rd ON o.rider_id = rd.id
+             LEFT JOIN users ru ON rd.user_id = ru.id
+             WHERE o.id = ?1 LIMIT 1"
+        )
+        .bind(&[order_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    let Some(order_row) = order else {
+        return json_err(404, "ORDER_NOT_FOUND", "Order not found");
+    };
+
+    // Strict ownership check
+    let allowed = match user.role {
+        UserRole::Customer => val_str(order_row.get("customer_id")) == user.id,
+        UserRole::RestaurantOwner | UserRole::RestaurantStaff => {
+            user.restaurant_id.as_deref() == Some(val_str(order_row.get("restaurant_id")).as_str())
+        }
+        UserRole::Rider => {
+            user.rider_id.as_deref() == order_row.get("rider_id").and_then(|v| v.as_str())
+                || val_str(order_row.get("status")) == "READY_FOR_PICKUP"
+        }
+        r if r.is_admin() => true,
+        _ => false,
+    };
+
+    if !allowed {
+        return json_err(403, "FORBIDDEN", "You do not have access to this order");
+    }
+
+    let items_res = db
+        .prepare("SELECT * FROM order_items WHERE order_id = ?1")
+        .bind(&[order_id.into()])?
+        .all()
+        .await?
+        .results::<HashMap<String, serde_json::Value>>()?;
+
+    let mut items_with_addons = Vec::new();
+    for item in items_res {
+        let oi_id = val_str(item.get("id"));
+        let addons = db
+            .prepare("SELECT * FROM order_item_addons WHERE order_item_id = ?1")
+            .bind(&[oi_id.into()])?
+            .all()
+            .await?
+            .results::<HashMap<String, serde_json::Value>>()?;
+        let mut obj = item;
+        obj.insert("addons".to_string(), serde_json::Value::Array(addons.into_iter().map(|a| serde_json::to_value(a).unwrap_or_default()).collect()));
+        items_with_addons.push(obj);
+    }
+
+    let history = db
+        .prepare("SELECT * FROM order_status_history WHERE order_id = ?1 ORDER BY created_at ASC")
+        .bind(&[order_id.into()])?
+        .all()
+        .await?
+        .results::<HashMap<String, serde_json::Value>>()?;
+
+    let mut result = order_row;
+    result.insert("items".to_string(), serde_json::to_value(items_with_addons).unwrap_or_default());
+    result.insert("status_history".to_string(), serde_json::to_value(history).unwrap_or_default());
+    json_ok(result, 200)
+}
+
+#[derive(Deserialize)]
+pub struct CancelOrderReq {
+    pub reason: Option<String>,
+}
+
+pub async fn cancel_order(mut req: Request, env: &Env, order_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let body: CancelOrderReq = req.json().await.unwrap_or(CancelOrderReq { reason: None });
+    let db = get_d1(env)?;
+
+    let order = db
+        .prepare("SELECT id, customer_id, restaurant_id, status FROM orders WHERE id = ?1 LIMIT 1")
+        .bind(&[order_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(order_row) = order else {
+        return json_err(404, "ORDER_NOT_FOUND", "Order not found");
+    };
+
+    if user.role == UserRole::Customer && val_str(order_row.get("customer_id")) != user.id {
+        return json_err(403, "FORBIDDEN", "Cannot cancel another customer's order");
+    }
+    if user.role.is_restaurant() && user.restaurant_id.as_deref() != Some(val_str(order_row.get("restaurant_id")).as_str()) {
+        return json_err(403, "FORBIDDEN", "Cannot cancel another restaurant's order");
+    }
+
+    let current = OrderStatus::from_db(&val_str(order_row.get("status")))
+        .ok_or_else(|| Error::RustError("Corrupt order status".into()))?;
+
+    if let Err(err) = validate_order_transition(&current, &OrderStatus::Cancelled, &user.role) {
+        return json_err(400, "CANNOT_CANCEL", &err.to_string());
+    }
+
+    let now = now_utc();
+    let reason = body.reason.unwrap_or_else(|| "Cancelled by user".into());
+    let upd = db
+        .prepare("UPDATE orders SET status = 'CANCELLED', cancellation_reason = ?1, updated_at = ?2 WHERE id = ?3 AND status = ?4")
+        .bind(&[reason.clone().into(), now.clone().into(), order_id.into(), current.as_str().into()])?
+        .run()
+        .await?;
+    if upd.meta()?.and_then(|m| m.changes).unwrap_or(0) != 1 {
+        return json_err(409, "CONFLICT", "Order status changed concurrently; please refresh");
+    }
+
+    let hist_id = new_id("osh");
+    db.prepare(
+        "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, changed_by_role, note, created_at)
+         VALUES (?1, ?2, ?3, 'CANCELLED', ?4, ?5, ?6, ?7)"
+    )
+    .bind(&[hist_id.into(), order_id.into(), current.as_str().into(), user.id.into(), user.role.as_str().into(), reason.into(), now.clone().into()])?
+    .run()
+    .await?;
+
+    let event = RealtimeEvent {
+        event_type: "ORDER_STATUS_UPDATED".to_string(),
+        order_id: Some(order_id.to_string()),
+        restaurant_id: Some(val_str(order_row.get("restaurant_id"))),
+        rider_id: None,
+        customer_id: Some(val_str(order_row.get("customer_id"))),
+        payload: serde_json::json!({ "status": "CANCELLED" }),
+        timestamp: now,
+    };
+    publish_event(env, &format!("order:{order_id}"), event).await;
+
+    json_ok(serde_json::json!({ "order_id": order_id, "status": "CANCELLED" }), 200)
+}

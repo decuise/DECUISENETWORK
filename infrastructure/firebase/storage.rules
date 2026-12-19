@@ -1,0 +1,50 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role in [
+        'SUPER_ADMIN', 'OPERATIONS_ADMIN', 'RESTAURANT_MANAGER',
+        'RIDER_MANAGER', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'
+      ];
+    }
+
+    function isRestaurantOwner(restaurantId) {
+      return isSignedIn() && (
+        isAdmin() || request.auth.token.restaurant_id == restaurantId
+      );
+    }
+
+    function isValidImage() {
+      return request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isValidDocument() {
+      return request.resource.size <= 10 * 1024 * 1024
+        && (request.resource.contentType == 'application/pdf'
+            || request.resource.contentType.matches('image/(jpeg|png|webp)'));
+    }
+
+    // Customer & Rider profile avatars
+    match /users/{userId}/avatar/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if isSignedIn() && request.auth.uid == userId && isValidImage();
+    }
+
+    // Restaurant logos, cover images, and menu item photos
+    match /restaurants/{restaurantId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isRestaurantOwner(restaurantId) && isValidImage();
+    }
+
+    // Verification documents (restricted to owner or admin)
+    match /verification/{entityType}/{entityId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == entityId || isAdmin());
+      allow write: if isSignedIn() && (request.auth.uid == entityId || isAdmin()) && isValidDocument();
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "storage": {
+    "rules": "infrastructure/firebase/storage.rules"
+  },
+  "auth": {
+    "providers": {
+      "emailPassword": true
+    }
+  }
+}

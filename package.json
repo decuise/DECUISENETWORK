@@ -1,0 +1,30 @@
+{
+  "name": "decuise-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DECuise Food Delivery Ecosystem - Customer, Restaurant, Rider, Admin apps and Rust Cloudflare Workers API",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:customer": "npm --workspace=@decuise/customer run dev",
+    "dev:restaurant": "npm --workspace=@decuise/restaurant run dev",
+    "dev:rider": "npm --workspace=@decuise/rider run dev",
+    "dev:admin": "npm --workspace=@decuise/admin run dev",
+    "build:packages": "npm --workspace=@decuise/shared-types run build && npm --workspace=@decuise/validation run build && npm --workspace=@decuise/api-client run build && npm --workspace=@decuise/design-system run build",
+    "build:customer": "npm --workspace=@decuise/customer run build",
+    "build:restaurant": "npm --workspace=@decuise/restaurant run build",
+    "build:rider": "npm --workspace=@decuise/rider run build",
+    "build:admin": "npm --workspace=@decuise/admin run build",
+    "build:all": "npm run build:packages && npm run build:customer && npm run build:restaurant && npm run build:rider && npm run build:admin",
+    "typecheck": "npm --workspace=@decuise/shared-types run typecheck && npm --workspace=@decuise/validation run typecheck && npm --workspace=@decuise/api-client run typecheck && npm --workspace=@decuise/design-system run typecheck && npm --workspace=@decuise/customer run typecheck && npm --workspace=@decuise/restaurant run typecheck && npm --workspace=@decuise/rider run typecheck && npm --workspace=@decuise/admin run typecheck"
+  },
+  "devDependencies": {
+    "@tailwindcss/forms": "^0.5.11",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.7.2"
+  }
+}

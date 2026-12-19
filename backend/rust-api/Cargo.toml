@@ -1,0 +1,30 @@
+[package]
+name = "decuise-api"
+version = "1.0.0"
+edition = "2021"
+description = "Centralized Rust REST API and Durable Objects real-time hub for DECuise on Cloudflare Workers"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+worker = { version = "0.9", features = ["d1", "http"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "js"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+hmac = "0.12"
+sha2 = "0.10"
+rsa = { version = "0.9", default-features = false, features = ["sha2"] }
+hex = "0.4"
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[build-dependencies]
+syn = { version = "2", features = ["full"] }
+
+[profile.release]
+opt-level = "s"
+lto = true

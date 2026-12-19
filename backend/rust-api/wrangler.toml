@@ -1,0 +1,29 @@
+name = "decuise-api"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-02-01"
+
+[build]
+command = "worker-build --release --no-opt"
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "decuise-db"
+database_id = "1c97ef79-38a3-4c95-8701-cc67a7f2b6dc"
+migrations_dir = "../../database/migrations"
+
+[[durable_objects.bindings]]
+name = "REALTIME_HUB"
+class_name = "RealtimeHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RealtimeHub"]
+
+[vars]
+ENVIRONMENT = "production"
+FIREBASE_PROJECT_ID = "decuise-food-2026"
+PAYMENT_GATEWAY_MODE = "production"
+CORS_ALLOWED_ORIGINS = "https://decuise-customer.pages.dev,https://decuise-restaurant.pages.dev,https://decuise-rider.pages.dev,https://decuise-admin-zge.pages.dev,https://decuise-admin.pages.dev"
