@@ -18,6 +18,9 @@ target/
 # Raw design mockup exports
 stitch_decuise_food_delivery_platform*/
 
+# External standalone payment gateway repo
+YouPI-PG-main/
+
 # Logs & OS
 *.log
 .DS_Store
