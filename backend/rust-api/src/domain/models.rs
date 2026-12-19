@@ -253,6 +253,16 @@ pub struct PlatformSettings {
     pub ownpay_gateway: String,
     #[serde(default)]
     pub ownpay_webhook_secret: String,
+    #[serde(default)]
+    pub youpi_enabled: bool,
+    #[serde(default)]
+    pub youpi_api_url: String,
+    #[serde(default)]
+    pub youpi_merchant_id: String,
+    #[serde(default)]
+    pub youpi_api_key: String,
+    #[serde(default)]
+    pub youpi_webhook_secret: String,
 }
 
 fn default_currency() -> String { "INR".to_string() }
@@ -288,6 +298,11 @@ impl Default for PlatformSettings {
             ownpay_api_key: String::new(),
             ownpay_gateway: String::new(),
             ownpay_webhook_secret: String::new(),
+            youpi_enabled: false,
+            youpi_api_url: String::new(),
+            youpi_merchant_id: String::new(),
+            youpi_api_key: String::new(),
+            youpi_webhook_secret: String::new(),
         }
     }
 }

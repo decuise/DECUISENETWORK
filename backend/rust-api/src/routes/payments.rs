@@ -28,6 +28,10 @@ pub async fn get_public_payment_config(_req: Request, env: &Env) -> Result<Respo
             "upi_id": cfg.upi_id,
             "upi_payee_name": cfg.upi_payee_name,
             "ownpay_enabled": cfg.ownpay_enabled && !cfg.ownpay_base_url.trim().is_empty(),
+            "youpi_enabled": cfg.youpi_enabled
+                && !cfg.youpi_api_url.trim().is_empty()
+                && !cfg.youpi_merchant_id.trim().is_empty()
+                && !cfg.youpi_api_key.trim().is_empty(),
         }),
         200,
     )
@@ -127,6 +131,78 @@ pub async fn initiate_payment(mut req: Request, env: &Env) -> Result<Response> {
                 amount_major,
                 currency
             ));
+        }
+    } else if (method == "ONLINE_CARD" || (method == "ONLINE_WALLET" && !settings.upi_enabled))
+        && settings.youpi_enabled
+        && !settings.youpi_api_url.trim().is_empty()
+        && !settings.youpi_merchant_id.trim().is_empty()
+        && !settings.youpi_api_key.trim().is_empty()
+    {
+        provider = "youpi".to_string();
+        let base = settings.youpi_api_url.trim_end_matches('/');
+        let mut payload = serde_json::json!({
+            "orderId": body.order_id,
+            "amount": amount_major,
+            "currency": currency,
+            "customer": {
+                "name": user.full_name,
+                "email": user.email,
+            },
+            "description": format!("DECuise Order {}", body.order_id),
+            "metadata": {
+                "decuise_payment_id": payment_id,
+                "decuise_order_id": body.order_id,
+            },
+        });
+        if let Some(ref ret_url) = body.redirect_url {
+            if !ret_url.trim().is_empty() {
+                payload["returnUrl"] = serde_json::Value::String(ret_url.trim().to_string());
+            }
+        }
+
+        let headers = Headers::new();
+        headers.set("Content-Type", "application/json")?;
+        headers.set("X-Merchant-Id", settings.youpi_merchant_id.trim())?;
+        headers.set("X-Merchant-Key", settings.youpi_api_key.trim())?;
+        headers.set("Idempotency-Key", &idem)?;
+
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_body(Some(wasm_bindgen::JsValue::from_str(&payload.to_string())));
+
+        let req_out = Request::new_with_init(&format!("{base}/api/v1/payments"), &init)?;
+        let mut resp = match Fetch::Request(req_out).send().await {
+            Ok(r) => r,
+            Err(e) => return json_err(502, "YOUPI_UNREACHABLE", &format!("Failed to reach YouPI-PG: {e}")),
+        };
+        let status_code = resp.status_code();
+        let json_resp: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+        if !(200..300).contains(&status_code) {
+            let err_msg = json_resp
+                .get("error")
+                .or_else(|| json_resp.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("YouPI-PG payment creation failed");
+            return json_err(502, "YOUPI_GATEWAY_ERROR", err_msg);
+        }
+        let data = json_resp.get("data").unwrap_or(&json_resp);
+        if let Some(url) = data
+            .get("checkoutUrl")
+            .or_else(|| data.get("checkout_url"))
+            .and_then(|v| v.as_str())
+        {
+            checkout_url = Some(url.to_string());
+        }
+        if let Some(ext_id) = data
+            .get("paymentId")
+            .or_else(|| data.get("id"))
+            .and_then(|v| v.as_str())
+        {
+            provider_ref = ext_id.to_string();
+        }
+        if checkout_url.is_none() {
+            return json_err(502, "YOUPI_GATEWAY_ERROR", "YouPI-PG did not return a checkoutUrl");
         }
     } else if method == "ONLINE_CARD"
         && settings.ownpay_enabled
@@ -606,5 +682,184 @@ pub async fn admin_test_ownpay(req: Request, env: &Env) -> Result<Response> {
             }
         }
         Err(e) => json_err(502, "OWNPAY_UNREACHABLE", &format!("Failed to reach OwnPay: {e}")),
+    }
+}
+
+pub async fn youpi_webhook(mut req: Request, env: &Env) -> Result<Response> {
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    let secret = if !settings.youpi_webhook_secret.trim().is_empty() {
+        settings.youpi_webhook_secret
+    } else {
+        env.var("PAYMENT_WEBHOOK_SECRET")
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    };
+    if secret.trim().is_empty() {
+        return json_err(500, "SERVER_CONFIG_ERROR", "YouPI webhook secret is not configured");
+    }
+
+    let sig_v1 = req
+        .headers()
+        .get("X-Gateway-Signature")
+        .ok()
+        .flatten()
+        .or_else(|| req.headers().get("X-Youpi-Signature").ok().flatten())
+        .or_else(|| req.headers().get("X-Webhook-Signature").ok().flatten())
+        .unwrap_or_default();
+    let sig_v2 = req
+        .headers()
+        .get("X-Gateway-Signature-V2")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let timestamp = req
+        .headers()
+        .get("X-Gateway-Timestamp")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let raw_bytes = req.bytes().await?;
+
+    let strip_sha256 = |s: &str| -> String {
+        let trimmed = s.trim();
+        trimmed
+            .strip_prefix("sha256=")
+            .or_else(|| trimmed.strip_prefix("SHA256="))
+            .unwrap_or(trimmed)
+            .to_string()
+    };
+
+    let v1_ok = !sig_v1.is_empty() && verify_hmac_sha256(&secret, &raw_bytes, &strip_sha256(&sig_v1));
+    let v2_ok = if !sig_v2.is_empty() && !timestamp.is_empty() {
+        let mut signed_buf = Vec::with_capacity(timestamp.len() + 1 + raw_bytes.len());
+        signed_buf.extend_from_slice(timestamp.trim().as_bytes());
+        signed_buf.push(b'.');
+        signed_buf.extend_from_slice(&raw_bytes);
+        verify_hmac_sha256(&secret, &signed_buf, &strip_sha256(&sig_v2))
+    } else {
+        false
+    };
+
+    if !v1_ok && !v2_ok {
+        return json_err(401, "INVALID_SIGNATURE", "YouPI webhook signature verification failed");
+    }
+
+    let payload: serde_json::Value = serde_json::from_slice(&raw_bytes)
+        .map_err(|e| Error::RustError(e.to_string()))?;
+
+    let event_status = payload
+        .get("event")
+        .or_else(|| payload.get("status"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_uppercase();
+    let mapped_status = match event_status.as_str() {
+        "SUCCESS" | "PAID" | "SUCCEEDED" | "COMPLETED" | "RECONCILED" => "PAID",
+        "FAILED" | "EXPIRED" | "CANCELLED" => "FAILED",
+        "REFUNDED" => "REFUNDED",
+        _ => "PENDING",
+    };
+
+    let decuise_payment_id = payload
+        .get("metadata")
+        .and_then(|m| m.get("decuise_payment_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let youpi_payment_id = payload
+        .get("paymentId")
+        .or_else(|| payload.get("id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let order_id_from_payload = payload
+        .get("orderId")
+        .or_else(|| payload.get("metadata").and_then(|m| m.get("decuise_order_id")))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let utr = payload
+        .get("utr")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let provider_ref = if !utr.is_empty() { utr } else { youpi_payment_id };
+
+    let pay_row = if !decuise_payment_id.is_empty() {
+        db.prepare("SELECT id, order_id FROM payments WHERE id = ?1 LIMIT 1")
+            .bind(&[decuise_payment_id.into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?
+    } else if !youpi_payment_id.is_empty() {
+        db.prepare("SELECT id, order_id FROM payments WHERE provider_reference = ?1 LIMIT 1")
+            .bind(&[youpi_payment_id.into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?
+    } else {
+        None
+    };
+
+    let pay_row = match pay_row {
+        Some(r) => Some(r),
+        None if !order_id_from_payload.is_empty() => {
+            db.prepare("SELECT id, order_id FROM payments WHERE order_id = ?1 ORDER BY created_at DESC LIMIT 1")
+                .bind(&[order_id_from_payload.into()])?
+                .first::<HashMap<String, serde_json::Value>>(None)
+                .await?
+        }
+        None => None,
+    };
+
+    let Some(row) = pay_row else {
+        return json_err(404, "PAYMENT_NOT_FOUND", "Payment not found");
+    };
+    let payment_id = val_str(row.get("id"));
+    let order_id = val_str(row.get("order_id"));
+    let now = now_utc();
+
+    db.prepare("UPDATE payments SET status = ?1, provider_reference = COALESCE(NULLIF(?2, ''), provider_reference), updated_at = ?3 WHERE id = ?4")
+        .bind(&[mapped_status.into(), provider_ref.into(), now.clone().into(), payment_id.into()])?
+        .run()
+        .await?;
+    db.prepare("UPDATE orders SET payment_status = ?1, updated_at = ?2 WHERE id = ?3")
+        .bind(&[mapped_status.into(), now.into(), order_id.into()])?
+        .run()
+        .await?;
+
+    json_ok(serde_json::json!({ "received": true, "status": mapped_status }), 200)
+}
+
+pub async fn admin_test_youpi(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    if settings.youpi_api_url.trim().is_empty() {
+        return json_err(400, "YOUPI_NOT_CONFIGURED", "YouPI-PG API URL is not configured");
+    }
+    let base = settings.youpi_api_url.trim_end_matches('/');
+    let headers = Headers::new();
+    if !settings.youpi_merchant_id.trim().is_empty() {
+        headers.set("X-Merchant-Id", settings.youpi_merchant_id.trim())?;
+    }
+    if !settings.youpi_api_key.trim().is_empty() {
+        headers.set("X-Merchant-Key", settings.youpi_api_key.trim())?;
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+    let req_out = Request::new_with_init(&format!("{base}/api/v1/health"), &init)?;
+    match Fetch::Request(req_out).send().await {
+        Ok(resp) => {
+            let status = resp.status_code();
+            if (200..300).contains(&status) {
+                json_ok(serde_json::json!({ "connected": true, "status_code": status }), 200)
+            } else {
+                json_err(502, "YOUPI_UNREACHABLE", &format!("YouPI-PG health check returned HTTP {status}"))
+            }
+        }
+        Err(e) => json_err(502, "YOUPI_UNREACHABLE", &format!("Failed to reach YouPI-PG: {e}")),
     }
 }

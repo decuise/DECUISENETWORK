@@ -1065,6 +1065,20 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
     }
   };
 
+  const testYouPi = async () => {
+    setPayTestMsg('');
+    setPayTestErr('');
+    if (settings) {
+      await apiClient.put('/api/v1/admin/settings', settings);
+    }
+    try {
+      const res = await apiClient.post<{ connected: boolean; status_code: number }>('/api/v1/admin/payments/test-youpi');
+      setPayTestMsg(`Connected to YouPI-PG (HTTP ${res.data?.status_code || 200}).`);
+    } catch (err) {
+      setPayTestErr(err instanceof Error ? err.message : 'Unable to reach YouPI-PG server.');
+    }
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
@@ -1181,6 +1195,60 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
                 placeholder="Payee Name (e.g. decuIse)"
                 value={settings.upi_payee_name ?? 'decuIse'}
                 onChange={(e) => setSettings({ ...settings, upi_payee_name: e.target.value })}
+                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-2 p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="font-label text-label-md text-brand-dark">YouPI-PG (Self-Hosted Zero-Fee UPI Gateway)</h3>
+                <p className="font-body text-body-xs text-brand-dark/75">
+                  Webhook URL: <code className="px-1.5 py-0.5 rounded bg-surface border border-brand-light">https://decuise-api.blackpeak.workers.dev/api/v1/payments/youpi-webhook</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void testYouPi()}
+                className="px-3.5 py-1.5 rounded-full bg-surface border border-brand-light font-label text-label-sm hover:border-brand-dark"
+              >
+                Test YouPI-PG Connection
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="md:col-span-2 flex items-center gap-2 font-label text-label-sm text-brand-dark">
+                <input
+                  type="checkbox"
+                  checked={settings.youpi_enabled ?? false}
+                  onChange={(e) => setSettings({ ...settings, youpi_enabled: e.target.checked })}
+                />
+                Enable YouPI-PG Gateway
+              </label>
+              <input
+                placeholder="YouPI-PG API URL (e.g. https://pay.yourdomain.com)"
+                value={settings.youpi_api_url ?? ''}
+                onChange={(e) => setSettings({ ...settings, youpi_api_url: e.target.value })}
+                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
+              />
+              <input
+                placeholder="YouPI Merchant ID (X-Merchant-Id)"
+                value={settings.youpi_merchant_id ?? ''}
+                onChange={(e) => setSettings({ ...settings, youpi_merchant_id: e.target.value })}
+                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
+              />
+              <input
+                type="password"
+                placeholder="YouPI Merchant API Key (leave blank to keep existing)"
+                value={settings.youpi_api_key ?? ''}
+                onChange={(e) => setSettings({ ...settings, youpi_api_key: e.target.value })}
+                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
+              />
+              <input
+                type="password"
+                placeholder="YouPI Webhook Secret (leave blank to keep existing)"
+                value={settings.youpi_webhook_secret ?? ''}
+                onChange={(e) => setSettings({ ...settings, youpi_webhook_secret: e.target.value })}
                 className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
               />
             </div>

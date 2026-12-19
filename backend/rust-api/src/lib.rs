@@ -115,6 +115,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/v1/payments/verify", |req, ctx| async move { routes::payments::verify_payment(req, &ctx.env).await })
         .post_async("/api/v1/payments/webhook", |req, ctx| async move { routes::payments::payment_webhook(req, &ctx.env).await })
         .post_async("/api/v1/payments/ownpay-webhook", |req, ctx| async move { routes::payments::ownpay_webhook(req, &ctx.env).await })
+        .post_async("/api/v1/payments/youpi-webhook", |req, ctx| async move { routes::payments::youpi_webhook(req, &ctx.env).await })
         // Riders
         .get_async("/api/v1/riders/dashboard", |req, ctx| async move { routes::riders::rider_dashboard(req, &ctx.env).await })
         .post_async("/api/v1/riders/availability", |req, ctx| async move { routes::riders::toggle_availability(req, &ctx.env).await })
@@ -175,6 +176,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .get_async("/api/v1/admin/payments", |req, ctx| async move { routes::payments::list_admin_payments(req, &ctx.env).await })
         .post_async("/api/v1/admin/payments/test-ownpay", |req, ctx| async move { routes::payments::admin_test_ownpay(req, &ctx.env).await })
+        .post_async("/api/v1/admin/payments/test-youpi", |req, ctx| async move { routes::payments::admin_test_youpi(req, &ctx.env).await })
         .post_async("/api/v1/admin/payments/:id/verify", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::payments::admin_verify_payment(req, &ctx.env, id).await

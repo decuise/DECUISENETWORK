@@ -421,6 +421,11 @@ export interface PlatformSettings {
   ownpay_api_key?: string;
   ownpay_gateway?: string;
   ownpay_webhook_secret?: string;
+  youpi_enabled?: boolean;
+  youpi_api_url?: string;
+  youpi_merchant_id?: string;
+  youpi_api_key?: string;
+  youpi_webhook_secret?: string;
 }
 
 export interface PublicPaymentConfig {
@@ -431,6 +436,7 @@ export interface PublicPaymentConfig {
   upi_id: string;
   upi_payee_name: string;
   ownpay_enabled: boolean;
+  youpi_enabled?: boolean;
 }
 
 export interface NotificationItem {

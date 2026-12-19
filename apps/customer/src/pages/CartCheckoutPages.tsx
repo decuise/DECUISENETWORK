@@ -77,6 +77,7 @@ export const CartAndCheckoutPage: React.FC = () => {
         setPayConfig(res.data);
         if (res.data.cod_enabled) setPaymentMethod('CASH_ON_DELIVERY');
         else if (res.data.upi_enabled) setPaymentMethod('ONLINE_WALLET');
+        else if (res.data.youpi_enabled || res.data.ownpay_enabled) setPaymentMethod('ONLINE_CARD');
       }
     }).catch(() => {});
   }, []);
@@ -279,7 +280,17 @@ export const CartAndCheckoutPage: React.FC = () => {
               {(payConfig?.upi_enabled ?? true) && (
                 <option value="ONLINE_WALLET">Direct UPI / Wallet (Zero Fee)</option>
               )}
+              {(payConfig?.youpi_enabled || payConfig?.ownpay_enabled) && (
+                <option value="ONLINE_CARD">
+                  {payConfig?.youpi_enabled ? 'YouPI Pay — Instant UPI Gateway (Zero Fee)' : 'Online Payment Gateway'}
+                </option>
+              )}
             </select>
+            {paymentMethod === 'ONLINE_CARD' && (
+              <p className="mt-2 font-body text-body-xs text-brand-dark/80">
+                You will be redirected to our secure payment gateway to complete your zero-fee UPI payment.
+              </p>
+            )}
             {paymentMethod === 'CASH_ON_DELIVERY' && payConfig && totals && totals.total_minor > payConfig.cod_max_order_minor && (
               <p className="mt-2 font-body text-body-xs text-error">
                 Order total exceeds the Cash on Delivery limit ({formatMoney(payConfig.cod_max_order_minor)}). Please choose Direct UPI.
