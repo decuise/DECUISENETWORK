@@ -1079,8 +1079,95 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
     }
   };
 
+  const togglePaymentMethod = async (field: 'cod_enabled' | 'upi_enabled' | 'youpi_enabled') => {
+    if (!settings) return;
+    setPaySaved('');
+    setPayTestErr('');
+    const nextValue = !(settings[field] ?? (field === 'youpi_enabled' ? false : true));
+    const nextSettings = { ...settings, [field]: nextValue };
+    setSettings(nextSettings);
+    try {
+      const res = await apiClient.put<PlatformSettings>('/api/v1/admin/settings', nextSettings);
+      if (res.data) setSettings(res.data);
+      const label =
+        field === 'youpi_enabled' ? 'YouPI-PG Gateway' : field === 'upi_enabled' ? 'Direct UPI QR' : 'Cash on Delivery';
+      setPaySaved(`${label} is now ${nextValue ? 'ENABLED (accepting payments)' : 'DISABLED (stopped)'}.`);
+    } catch (err) {
+      setSettings(settings);
+      setPayTestErr(err instanceof Error ? err.message : 'Failed to update payment status.');
+    }
+  };
+
   return (
     <div className="flex flex-col gap-6">
+      {settings && (
+        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Live Payment Gateway Controls</h2>
+              <p className="font-body text-body-sm text-muted-text">
+                Instantly enable or disable payment methods on customer checkout. (To start/stop the YouPI-PG Node server itself, run or stop it on your host machine.)
+              </p>
+            </div>
+            {paySaved && <span className="font-label text-label-sm text-success">{paySaved}</span>}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(
+              [
+                {
+                  key: 'youpi_enabled' as const,
+                  title: 'YouPI-PG Gateway',
+                  desc: 'Instant UPI checkout via your YouPI-PG server',
+                  enabled: settings.youpi_enabled ?? false,
+                },
+                {
+                  key: 'upi_enabled' as const,
+                  title: 'Direct UPI QR',
+                  desc: 'Built-in zero-fee QR & UPI app intent',
+                  enabled: settings.upi_enabled ?? true,
+                },
+                {
+                  key: 'cod_enabled' as const,
+                  title: 'Cash on Delivery',
+                  desc: 'Pay cash directly to the rider on delivery',
+                  enabled: settings.cod_enabled ?? true,
+                },
+              ]
+            ).map((item) => (
+              <div
+                key={item.key}
+                className="p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-label text-label-md text-brand-dark">{item.title}</span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full font-label text-label-sm ${
+                        item.enabled ? 'bg-success/15 text-success' : 'bg-error/15 text-error'
+                      }`}
+                    >
+                      {item.enabled ? 'ENABLED' : 'STOPPED'}
+                    </span>
+                  </div>
+                  <p className="font-body text-body-xs text-muted-text mt-1">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void togglePaymentMethod(item.key)}
+                  className={`w-full px-4 py-2 rounded-full font-label text-label-sm transition-colors ${
+                    item.enabled
+                      ? 'bg-error/10 text-error border border-error/30 hover:bg-error hover:text-white'
+                      : 'bg-brand-orange text-on-brand-orange hover:bg-orange-hover'
+                  }`}
+                >
+                  {item.enabled ? `Stop ${item.title}` : `Enable ${item.title}`}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
         <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
           <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Restaurant Settlements</h2>
@@ -1135,14 +1222,14 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
             e.preventDefault();
             setPaySaved('');
             await apiClient.put('/api/v1/admin/settings', settings);
-            setPaySaved('Payment, COD & OwnPay settings saved.');
+            setPaySaved('Payment, COD & YouPI-PG settings saved.');
           }}
           className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-2 gap-4"
         >
           <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Management: COD, Zero-Fee UPI &amp; OwnPay</h2>
-              <p className="font-body text-body-sm text-muted-text">Control Cash on Delivery, zero-fee direct UPI payments, and your self-hosted OwnPay gateway.</p>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Management: COD, Zero-Fee UPI &amp; YouPI-PG</h2>
+              <p className="font-body text-body-sm text-muted-text">Control Cash on Delivery, zero-fee direct UPI payments, and your self-hosted YouPI-PG gateway.</p>
             </div>
             <button
               type="button"
