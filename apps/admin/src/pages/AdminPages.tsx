@@ -1292,7 +1292,7 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
               <div>
                 <h3 className="font-label text-label-md text-brand-dark">YouPI-PG (Self-Hosted Zero-Fee UPI Gateway)</h3>
                 <p className="font-body text-body-xs text-brand-dark/75">
-                  Webhook URL: <code className="px-1.5 py-0.5 rounded bg-surface border border-brand-light">https://decuise-api.blackpeak.workers.dev/api/v1/payments/youpi-webhook</code>
+                  Webhook URL: <code className="px-1.5 py-0.5 rounded bg-surface border border-brand-light">https://api.decuise.in/api/v1/payments/youpi-webhook</code>
                 </p>
               </div>
               <button
@@ -2421,7 +2421,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <div className="flex items-center px-3 py-2 rounded-DEFAULT bg-surface-subtle border border-brand-light text-body-xs text-muted-text overflow-x-auto">
-              Webhook: <code className="ml-1 text-brand-dark">https://decuise-api.blackpeak.workers.dev/api/v1/payments/youpi-webhook</code>
+              Webhook: <code className="ml-1 text-brand-dark">https://api.decuise.in/api/v1/payments/youpi-webhook</code>
             </div>
             <div className="md:col-span-2 flex flex-wrap gap-2 pt-1">
               <button type="submit" disabled={busy} className="px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm">
