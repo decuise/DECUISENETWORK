@@ -263,6 +263,8 @@ pub struct PlatformSettings {
     pub youpi_api_key: String,
     #[serde(default)]
     pub youpi_webhook_secret: String,
+    #[serde(default)]
+    pub youpi_admin_token: String,
 }
 
 fn default_currency() -> String { "INR".to_string() }
@@ -303,6 +305,7 @@ impl Default for PlatformSettings {
             youpi_merchant_id: String::new(),
             youpi_api_key: String::new(),
             youpi_webhook_secret: String::new(),
+            youpi_admin_token: String::new(),
         }
     }
 }

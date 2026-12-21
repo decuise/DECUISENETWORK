@@ -177,6 +177,26 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/admin/payments", |req, ctx| async move { routes::payments::list_admin_payments(req, &ctx.env).await })
         .post_async("/api/v1/admin/payments/test-ownpay", |req, ctx| async move { routes::payments::admin_test_ownpay(req, &ctx.env).await })
         .post_async("/api/v1/admin/payments/test-youpi", |req, ctx| async move { routes::payments::admin_test_youpi(req, &ctx.env).await })
+        .get_async("/api/v1/admin/youpi/overview", |req, ctx| async move { routes::payments::youpi_admin_overview(req, &ctx.env).await })
+        .post_async("/api/v1/admin/youpi/queue/clear", |req, ctx| async move { routes::payments::youpi_admin_queue_clear(req, &ctx.env).await })
+        .post_async("/api/v1/admin/youpi/payments/:id/confirm", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::payments::youpi_admin_confirm_payment(req, &ctx.env, id).await
+        })
+        .post_async("/api/v1/admin/youpi/upi-accounts", |req, ctx| async move { routes::payments::youpi_admin_add_upi(req, &ctx.env).await })
+        .post_async("/api/v1/admin/youpi/upi-accounts/:id/activate", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::payments::youpi_admin_upi_action(req, &ctx.env, id, "activate").await
+        })
+        .post_async("/api/v1/admin/youpi/upi-accounts/:id/toggle", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::payments::youpi_admin_upi_action(req, &ctx.env, id, "toggle").await
+        })
+        .delete_async("/api/v1/admin/youpi/upi-accounts/:id", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::payments::youpi_admin_upi_action(req, &ctx.env, id, "delete").await
+        })
+        .post_async("/api/v1/admin/youpi/rotate-keys", |req, ctx| async move { routes::payments::youpi_admin_rotate_keys(req, &ctx.env).await })
         .post_async("/api/v1/admin/payments/:id/verify", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::payments::admin_verify_payment(req, &ctx.env, id).await

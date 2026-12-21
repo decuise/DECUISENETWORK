@@ -10,6 +10,7 @@ import {
   AdminGovernancePage,
   AdminLoginPage,
   AdminOrdersAndCustomersPage,
+  AdminPaymentGatewayPage,
   AdminPricingCommissionPage,
   AdminRefundsPage,
   AdminRestaurantsPage,
@@ -36,6 +37,7 @@ export const App: React.FC = () => (
         <Route path="/orders" element={<ProtectedAdmin title="Order Management"><AdminOrdersAndCustomersPage /></ProtectedAdmin>} />
         <Route path="/assignments" element={<ProtectedAdmin title="Delivery Assignments"><AdminAssignmentsPage /></ProtectedAdmin>} />
         <Route path="/pricing-commission" element={<ProtectedAdmin title="Pricing & Commission Algorithm"><AdminPricingCommissionPage /></ProtectedAdmin>} />
+        <Route path="/payment-gateway" element={<ProtectedAdmin title="Payment Gateway Hub (YouPI-PG)"><AdminPaymentGatewayPage /></ProtectedAdmin>} />
         <Route path="/finance" element={<ProtectedAdmin title="Finance & Platform Config"><AdminFinanceAndConfigPage /></ProtectedAdmin>} />
         <Route path="/refunds" element={<ProtectedAdmin title="Refunds & Reports"><AdminRefundsPage /></ProtectedAdmin>} />
         <Route path="/support" element={<ProtectedAdmin title="Support & Audit Logs"><AdminGovernancePage /></ProtectedAdmin>} />
