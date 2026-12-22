@@ -69,9 +69,6 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
     let active_orders = db
         .prepare(
             "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
-                    r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
-                    (SELECT latitude FROM user_addresses WHERE user_id = o.customer_id ORDER BY is_default DESC, created_at DESC LIMIT 1) as delivery_latitude,
-                    (SELECT longitude FROM user_addresses WHERE user_id = o.customer_id ORDER BY is_default DESC, created_at DESC LIMIT 1) as delivery_longitude,
                     cu.full_name as customer_name, cu.phone as customer_phone
              FROM orders o
              JOIN restaurants r ON o.restaurant_id = r.id

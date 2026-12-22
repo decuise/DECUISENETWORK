@@ -274,12 +274,6 @@ export interface Order {
   customer_phone?: string | null;
   restaurant_id: string;
   restaurant_name?: string;
-  restaurant_address?: string;
-  restaurant_latitude?: number | null;
-  restaurant_longitude?: number | null;
-  delivery_latitude?: number | null;
-  delivery_longitude?: number | null;
-  latest_rider_location?: { latitude: number; longitude: number; recorded_at: string } | null;
   rider_id?: string | null;
   rider_name?: string | null;
   rider_phone?: string | null;

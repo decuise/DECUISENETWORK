@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Order, OrderStatus } from '@decuise/shared-types';
 import { RealtimeClient } from '@decuise/api-client';
-import { LiveDeliveryMap } from '@decuise/design-system';
 import { formatMoney } from '@decuise/validation';
 import { apiClient, ENV, getAuthToken } from '../lib/env';
 import { useCart } from '../context/CartContext';
@@ -88,7 +87,6 @@ export const OrderTrackingPage: React.FC = () => {
   const navigate = useNavigate();
   const { addItem, clearCart } = useCart();
   const [order, setOrder] = useState<Order | null>(null);
-  const [liveRiderLoc, setLiveRiderLoc] = useState<{ lat: number; lng: number; recordedAt?: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
@@ -98,15 +96,7 @@ export const OrderTrackingPage: React.FC = () => {
     if (!id) return;
     try {
       const res = await apiClient.get<Order>(`/api/v1/orders/${id}`);
-      const next = res.data ?? null;
-      setOrder(next);
-      if (next?.latest_rider_location) {
-        setLiveRiderLoc({
-          lat: next.latest_rider_location.latitude,
-          lng: next.latest_rider_location.longitude,
-          recordedAt: next.latest_rider_location.recorded_at,
-        });
-      }
+      setOrder(res.data ?? null);
     } finally {
       setLoading(false);
     }
@@ -119,17 +109,7 @@ export const OrderTrackingPage: React.FC = () => {
       wsBaseUrl: ENV.wsBaseUrl,
       channel: `order:${id}`,
       getToken: getAuthToken,
-      onEvent: (evt) => {
-        if (evt?.type === 'DELIVERY_LOCATION_UPDATED' && evt.payload) {
-          const lat = Number(evt.payload.latitude);
-          const lng = Number(evt.payload.longitude);
-          if (Number.isFinite(lat) && Number.isFinite(lng)) {
-            setLiveRiderLoc({ lat, lng, recordedAt: evt.timestamp });
-            return;
-          }
-        }
-        void fetchOrder();
-      },
+      onEvent: () => void fetchOrder(),
       onPollFallback: fetchOrder,
       pollIntervalMs: 7000,
     });
@@ -236,33 +216,6 @@ export const OrderTrackingPage: React.FC = () => {
               <div className="font-body text-body-sm text-muted-text">{order.rider_phone || 'Assigned to your delivery'}</div>
             </div>
           </div>
-        )}
-
-        {order.status !== 'CANCELLED' && (
-          <LiveDeliveryMap
-            restaurant={{
-              lat: order.restaurant_latitude,
-              lng: order.restaurant_longitude,
-              label: order.restaurant_name || 'Restaurant',
-              address: order.restaurant_address,
-            }}
-            customer={{
-              lat: order.delivery_latitude,
-              lng: order.delivery_longitude,
-              label: 'You',
-              address: order.delivery_address_snapshot,
-            }}
-            rider={
-              liveRiderLoc
-                ? {
-                    lat: liveRiderLoc.lat,
-                    lng: liveRiderLoc.lng,
-                    label: order.rider_name || 'Rider',
-                    recordedAt: liveRiderLoc.recordedAt,
-                  }
-                : undefined
-            }
-          />
         )}
       </div>
 

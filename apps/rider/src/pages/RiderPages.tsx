@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Order, Rider, RiderEarning, RiderPayout } from '@decuise/shared-types';
-import { LiveDeliveryMap } from '@decuise/design-system';
 import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
@@ -122,8 +121,6 @@ export const RiderDashboardPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [paymentConfirmedMap, setPaymentConfirmedMap] = useState<Record<string, boolean>>({});
-  const [myGps, setMyGps] = useState<{ lat: number; lng: number; recordedAt?: string } | null>(null);
-  const lastPingRef = useRef<number>(0);
 
   const load = async () => {
     try {
@@ -139,31 +136,6 @@ export const RiderDashboardPage: React.FC = () => {
     const t = setInterval(() => void load(), 8000);
     return () => clearInterval(t);
   }, []);
-
-  const activeOrderId = data?.active_orders?.[0]?.id;
-  useEffect(() => {
-    if (!activeOrderId || !('geolocation' in navigator)) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const nowIso = new Date().toISOString();
-        setMyGps({ lat, lng, recordedAt: nowIso });
-        const nowMs = Date.now();
-        if (nowMs - lastPingRef.current >= 8000) {
-          lastPingRef.current = nowMs;
-          void apiClient.post('/api/v1/riders/location', {
-            order_id: activeOrderId,
-            latitude: lat,
-            longitude: lng,
-          }).catch(() => {});
-        }
-      },
-      () => {},
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [activeOrderId]);
 
   if (loading) return <RiderShell><div className="p-8 text-center text-muted-text">Loading rider feed...</div></RiderShell>;
   if (!data) return <RiderShell><div className="p-8 text-center text-muted-text">Unable to load rider dashboard.</div></RiderShell>;
@@ -228,26 +200,6 @@ export const RiderDashboardPage: React.FC = () => {
             <h2 className="font-title text-title-md text-brand-dark">{o.restaurant_name} → Customer</h2>
             <p className="font-body text-body-sm text-on-orange-tint mt-0.5">Dropoff: {o.delivery_address_snapshot}</p>
           </div>
-          <LiveDeliveryMap
-            heightClass="h-56"
-            restaurant={{
-              lat: o.restaurant_latitude,
-              lng: o.restaurant_longitude,
-              label: o.restaurant_name || 'Pickup',
-              address: o.restaurant_address,
-            }}
-            customer={{
-              lat: o.delivery_latitude,
-              lng: o.delivery_longitude,
-              label: 'Dropoff',
-              address: o.delivery_address_snapshot,
-            }}
-            rider={
-              myGps
-                ? { lat: myGps.lat, lng: myGps.lng, label: 'You', recordedAt: myGps.recordedAt }
-                : undefined
-            }
-          />
           {o.status === 'RIDER_ASSIGNED' && (
             <button type="button" onClick={() => void advanceStatus(o.id, 'PICKED_UP')} className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg">
               Confirm Pickup
