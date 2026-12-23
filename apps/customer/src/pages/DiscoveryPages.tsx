@@ -104,7 +104,7 @@ export const HomeDiscoveryPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-3 lg:grid-cols-6 gap-3 md:gap-gutter-md">
+        <div className="flex items-start gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:grid lg:grid-cols-6 lg:gap-gutter-md lg:overflow-visible lg:pb-0">
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
@@ -112,7 +112,7 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-                className="group flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
+                className="group shrink-0 w-[84px] lg:w-auto flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
               >
                 {cat.image ? (
                   <>
