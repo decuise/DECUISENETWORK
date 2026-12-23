@@ -6,8 +6,8 @@ import { apiClient } from '../lib/env';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 
-const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; icon: string }> = [
-  { label: 'All', cuisine: '', icon: 'restaurant' },
+const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; icon: string; image?: string }> = [
+  { label: 'All', cuisine: '', icon: 'restaurant', image: '/categories/all-foods.jpg' },
   { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl' },
   { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood' },
   { label: 'Healthy', cuisine: 'Healthy', icon: 'eco' },
@@ -123,11 +123,19 @@ export const HomeDiscoveryPage: React.FC = () => {
                 }`}
               >
                 <span
-                  className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center ${
-                    active ? 'bg-brand-dark text-brand-yellow' : 'bg-surface-subtle text-brand-orange'
+                  className={`w-12 h-12 md:w-14 md:h-14 rounded-full flex items-center justify-center overflow-hidden ${
+                    cat.image
+                      ? 'bg-white border border-brand-light'
+                      : active
+                        ? 'bg-brand-dark text-brand-yellow'
+                        : 'bg-surface-subtle text-brand-orange'
                   }`}
                 >
-                  <span className="material-symbols-outlined text-[22px] md:text-[24px]" aria-hidden="true">{cat.icon}</span>
+                  {cat.image ? (
+                    <img src={cat.image} alt={cat.label} className="w-full h-full object-cover scale-110" />
+                  ) : (
+                    <span className="material-symbols-outlined text-[22px] md:text-[24px]" aria-hidden="true">{cat.icon}</span>
+                  )}
                 </span>
                 <span className="font-label text-label-sm md:text-label-md truncate w-full text-center">{cat.label}</span>
               </button>
