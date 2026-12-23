@@ -169,9 +169,9 @@ export const CartAndCheckoutPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
       <h1 className="font-display text-headline-lg text-brand-dark mb-6">Cart &amp; Checkout</h1>
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
         {/* Left: Cart Items */}
-        <div className="lg:col-span-7 bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+        <div className="lg:col-span-7 bg-surface border border-brand-light rounded-2xl p-gutter-lg flex flex-col gap-4">
           <div className="flex items-center justify-between pb-3 border-b border-brand-light">
             <h2 className="font-headline text-headline-sm text-brand-dark">{restaurantName}</h2>
             <span className="font-label text-label-sm text-muted-text">
@@ -195,25 +195,29 @@ export const CartAndCheckoutPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => updateQty(idx, item.quantity - 1)}
-                  className="w-8 h-8 rounded-full border border-brand-light bg-surface-subtle font-label"
-                >
-                  -
-                </button>
-                <span className="min-w-[24px] text-center font-label text-label-lg tabular-nums">{item.quantity}</span>
-                <button
-                  type="button"
-                  onClick={() => updateQty(idx, item.quantity + 1)}
-                  className="w-8 h-8 rounded-full border border-brand-light bg-surface-subtle font-label"
-                >
-                  +
-                </button>
+                <div className="inline-flex items-center bg-surface border border-brand-orange rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => updateQty(idx, item.quantity - 1)}
+                    className="px-2.5 py-1 font-label text-label-md text-brand-orange hover:bg-orange-tint"
+                    aria-label="Decrease quantity"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-[26px] text-center font-label text-label-md text-brand-dark tabular-nums">{item.quantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateQty(idx, item.quantity + 1)}
+                    className="px-2.5 py-1 font-label text-label-md text-brand-orange hover:bg-orange-tint"
+                    aria-label="Increase quantity"
+                  >
+                    +
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => removeItem(idx)}
-                  className="ml-2 text-muted-text hover:text-error font-label text-label-sm"
+                  className="ml-1 text-muted-text hover:text-error font-label text-label-sm"
                 >
                   Remove
                 </button>
@@ -238,8 +242,8 @@ export const CartAndCheckoutPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Checkout Summary */}
-        <div className="lg:col-span-5 bg-surface-subtle border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+        {/* Right: Sticky Checkout Summary */}
+        <div className="lg:col-span-5 lg:sticky lg:top-20 bg-surface-subtle border border-brand-light rounded-2xl p-gutter-lg flex flex-col gap-4">
           <h2 className="font-headline text-headline-sm text-brand-dark">Delivery &amp; Payment</h2>
 
           <div>

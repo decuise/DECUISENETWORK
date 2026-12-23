@@ -24,10 +24,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadAdmin = async () => {
+  const loadAdmin = async (throwOnError = false) => {
     const fbUser = firebaseService.getAuthInstance()?.currentUser;
     if (!fbUser) {
       setUser(null);
+      if (throwOnError) throw new Error('Firebase sign-in did not return an active user.');
       return;
     }
     try {
@@ -36,9 +37,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(res.data);
       } else {
         setUser(null);
+        if (throwOnError) throw new Error(`Account role "${res.data?.role || 'UNKNOWN'}" is not authorized for Admin.`);
       }
-    } catch {
+    } catch (err) {
       setUser(null);
+      if (throwOnError) throw err;
     }
   };
 
@@ -59,7 +62,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Firebase Auth is not configured.');
     }
     await firebaseService.login(email, password);
-    await loadAdmin();
+    await loadAdmin(true);
   };
 
   const logout = async () => {

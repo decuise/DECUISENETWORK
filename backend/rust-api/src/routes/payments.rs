@@ -1,4 +1,4 @@
-use crate::auth::{authenticate_request, require_admin};
+use crate::auth::{authenticate_request, require_admin, require_permission};
 use crate::domain::models::PlatformSettings;
 use crate::routes::admin::write_audit;
 use crate::utils::{d1_int, get_d1, json_err, json_ok, new_id, now_utc, val_i64, val_str, verify_hmac_sha256};
@@ -861,5 +861,245 @@ pub async fn admin_test_youpi(req: Request, env: &Env) -> Result<Response> {
             }
         }
         Err(e) => json_err(502, "YOUPI_UNREACHABLE", &format!("Failed to reach YouPI-PG: {e}")),
+    }
+}
+
+async fn youpi_admin_fetch(
+    settings: &PlatformSettings,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> std::result::Result<(u16, serde_json::Value), (u16, &'static str, String)> {
+    let base = settings.youpi_api_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err((400, "YOUPI_NOT_CONFIGURED", "YouPI-PG API URL is not configured".to_string()));
+    }
+    let admin_tok = settings.youpi_admin_token.trim();
+    if admin_tok.is_empty() {
+        return Err((400, "YOUPI_ADMIN_TOKEN_MISSING", "YouPI Admin API Token is not configured".to_string()));
+    }
+    let headers = Headers::new();
+    let _ = headers.set("Authorization", &format!("Bearer {admin_tok}"));
+    let _ = headers.set("Content-Type", "application/json");
+    if !settings.youpi_merchant_id.trim().is_empty() {
+        let _ = headers.set("X-Merchant-Id", settings.youpi_merchant_id.trim());
+    }
+
+    let mut init = RequestInit::new();
+    init.with_method(method).with_headers(headers);
+    if let Some(payload) = body {
+        init.with_body(Some(wasm_bindgen::JsValue::from_str(&payload.to_string())));
+    }
+    let url = format!("{base}{path}");
+    let req_out = Request::new_with_init(&url, &init)
+        .map_err(|e| (500, "INTERNAL_ERROR", format!("Invalid YouPI URL: {e:?}")))?;
+    let mut resp = Fetch::Request(req_out)
+        .send()
+        .await
+        .map_err(|e| (502, "YOUPI_UNREACHABLE", format!("Failed to reach YouPI-PG: {e}")))?;
+    let status = resp.status_code();
+    let json_val: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+    Ok((status, json_val))
+}
+
+pub async fn youpi_admin_overview(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    if settings.youpi_api_url.trim().is_empty() || settings.youpi_admin_token.trim().is_empty() {
+        return json_err(
+            400,
+            "YOUPI_NOT_CONFIGURED",
+            "Configure YouPI-PG API URL and YouPI Admin API Token first.",
+        );
+    }
+
+    let merchant_q = if !settings.youpi_merchant_id.trim().is_empty() {
+        format!("?merchantId={}", settings.youpi_merchant_id.trim())
+    } else {
+        String::new()
+    };
+
+    let health_res = youpi_admin_fetch(&settings, Method::Get, "/api/v1/health", None).await;
+    let queue_res = youpi_admin_fetch(&settings, Method::Get, &format!("/api/v1/admin/queue{merchant_q}"), None).await;
+    let obs_res = youpi_admin_fetch(&settings, Method::Get, "/api/v1/admin/observers", None).await;
+    let upi_res = youpi_admin_fetch(&settings, Method::Get, &format!("/api/v1/admin/upi-accounts{merchant_q}"), None).await;
+    let pay_res = youpi_admin_fetch(&settings, Method::Get, &format!("/api/v1/admin/payments{merchant_q}"), None).await;
+
+    let extract = |r: std::result::Result<(u16, serde_json::Value), (u16, &'static str, String)>| -> serde_json::Value {
+        match r {
+            Ok((st, v)) if (200..300).contains(&st) => v,
+            Ok((st, v)) => serde_json::json!({ "error": v.get("error").and_then(|e| e.as_str()).unwrap_or("Request failed"), "status": st }),
+            Err((_, _, msg)) => serde_json::json!({ "error": msg }),
+        }
+    };
+
+    let connected = matches!(&health_res, Ok((st, _)) if (200..300).contains(st));
+    json_ok(
+        serde_json::json!({
+            "connected": connected,
+            "health": extract(health_res),
+            "queue": extract(queue_res),
+            "observers": extract(obs_res),
+            "upi_accounts": extract(upi_res),
+            "payments": extract(pay_res),
+        }),
+        200,
+    )
+}
+
+pub async fn youpi_admin_queue_clear(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    let payload = serde_json::json!({ "merchantId": settings.youpi_merchant_id.trim() });
+    match youpi_admin_fetch(&settings, Method::Post, "/api/v1/admin/queue/clear", Some(payload)).await {
+        Ok((st, v)) if (200..300).contains(&st) => json_ok(v, 200),
+        Ok((st, v)) => json_err(st, "YOUPI_ADMIN_ERROR", v.get("error").and_then(|e| e.as_str()).unwrap_or("Failed to clear queue")),
+        Err((s, c, m)) => json_err(s, c, &m),
+    }
+}
+
+pub async fn youpi_admin_confirm_payment(req: Request, env: &Env, payment_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    let payload = serde_json::json!({
+        "operatorId": user.email,
+        "notes": "Confirmed from decuIse Admin Payment Gateway Hub",
+    });
+    match youpi_admin_fetch(&settings, Method::Post, &format!("/api/v1/admin/payments/{payment_id}/confirm"), Some(payload)).await {
+        Ok((st, v)) if (200..300).contains(&st) => {
+            write_audit(&db, &user.id, user.role.as_str(), "YOUPI_CONFIRM_PAYMENT", "PAYMENT", payment_id, serde_json::json!({})).await;
+            json_ok(v, 200)
+        }
+        Ok((st, v)) => json_err(st, "YOUPI_ADMIN_ERROR", v.get("error").and_then(|e| e.as_str()).unwrap_or("Failed to confirm payment")),
+        Err((s, c, m)) => json_err(s, c, &m),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct YoupiUpiAccountReq {
+    #[serde(rename = "upiId")]
+    pub upi_id: String,
+    #[serde(rename = "payeeName")]
+    pub payee_name: Option<String>,
+    #[serde(rename = "isActive")]
+    pub is_active: Option<bool>,
+}
+
+pub async fn youpi_admin_add_upi(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let body: YoupiUpiAccountReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid UPI account payload"),
+    };
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    let payload = serde_json::json!({
+        "merchantId": settings.youpi_merchant_id.trim(),
+        "upiId": body.upi_id.trim(),
+        "payeeName": body.payee_name.unwrap_or_else(|| "decuIse".to_string()),
+        "isActive": body.is_active.unwrap_or(true),
+    });
+    match youpi_admin_fetch(&settings, Method::Post, "/api/v1/admin/upi-accounts", Some(payload)).await {
+        Ok((st, v)) if (200..300).contains(&st) => json_ok(v, 200),
+        Ok((st, v)) => json_err(st, "YOUPI_ADMIN_ERROR", v.get("error").and_then(|e| e.as_str()).unwrap_or("Failed to add UPI VPA")),
+        Err((s, c, m)) => json_err(s, c, &m),
+    }
+}
+
+pub async fn youpi_admin_upi_action(req: Request, env: &Env, account_id: &str, action: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+    let (method, path) = match action {
+        "activate" => (Method::Post, format!("/api/v1/admin/upi-accounts/{account_id}/activate")),
+        "toggle" => (Method::Post, format!("/api/v1/admin/upi-accounts/{account_id}/toggle")),
+        "delete" => (Method::Delete, format!("/api/v1/admin/upi-accounts/{account_id}")),
+        _ => return json_err(400, "VALIDATION_ERROR", "Unsupported UPI account action"),
+    };
+    match youpi_admin_fetch(&settings, method, &path, None).await {
+        Ok((st, v)) if (200..300).contains(&st) => json_ok(v, 200),
+        Ok((st, v)) => json_err(st, "YOUPI_ADMIN_ERROR", v.get("error").and_then(|e| e.as_str()).unwrap_or("Failed to update UPI VPA")),
+        Err((s, c, m)) => json_err(s, c, &m),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct YoupiRotateKeyReq {
+    pub target: String, // "api_key" | "webhook_secret"
+}
+
+pub async fn youpi_admin_rotate_keys(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let body: YoupiRotateKeyReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid rotate key payload"),
+    };
+    let path = match body.target.as_str() {
+        "api_key" => "/api/v1/admin/merchant-key/rotate",
+        "webhook_secret" => "/api/v1/admin/webhook-secret/rotate",
+        _ => return json_err(400, "VALIDATION_ERROR", "target must be api_key or webhook_secret"),
+    };
+    let db = get_d1(env)?;
+    let mut settings = load_settings(&db).await;
+    let payload = serde_json::json!({ "merchantId": settings.youpi_merchant_id.trim() });
+    match youpi_admin_fetch(&settings, Method::Post, path, Some(payload)).await {
+        Ok((st, v)) if (200..300).contains(&st) => {
+            if body.target == "api_key" {
+                if let Some(new_key) = v.get("merchantKey").and_then(|x| x.as_str()) {
+                    settings.youpi_api_key = new_key.to_string();
+                }
+            } else if let Some(new_sec) = v.get("webhookSecret").and_then(|x| x.as_str()) {
+                settings.youpi_webhook_secret = new_sec.to_string();
+            }
+            let json_str = serde_json::to_string(&settings).unwrap_or_default();
+            let now = now_utc();
+            db.prepare("INSERT INTO platform_settings (key, value_json, updated_by, updated_at) VALUES ('config', ?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value_json = ?1, updated_by = ?2, updated_at = ?3")
+                .bind(&[json_str.into(), user.id.clone().into(), now.into()])?
+                .run()
+                .await?;
+            write_audit(&db, &user.id, user.role.as_str(), "YOUPI_ROTATE_AND_SYNC_KEY", "PLATFORM", &body.target, serde_json::json!({})).await;
+            json_ok(serde_json::json!({ "rotated": true, "synced_to_decuise": true, "target": body.target }), 200)
+        }
+        Ok((st, v)) => json_err(st, "YOUPI_ADMIN_ERROR", v.get("error").and_then(|e| e.as_str()).unwrap_or("Failed to rotate key")),
+        Err((s, c, m)) => json_err(s, c, &m),
     }
 }

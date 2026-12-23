@@ -426,6 +426,7 @@ export interface PlatformSettings {
   youpi_merchant_id?: string;
   youpi_api_key?: string;
   youpi_webhook_secret?: string;
+  youpi_admin_token?: string;
 }
 
 export interface PublicPaymentConfig {

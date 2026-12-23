@@ -41,11 +41,11 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
                 await enableLocationAccess();
                 if (user) navigate('/addresses');
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-subtle border border-brand-light text-brand-dark hover:border-brand-dark transition-colors duration-state-change max-w-[240px]"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-surface-subtle border border-brand-light text-brand-dark hover:border-brand-dark transition-colors duration-state-change max-w-[165px] sm:max-w-[240px]"
             >
               <span className="material-symbols-outlined text-[18px] text-brand-orange shrink-0" aria-hidden="true">location_on</span>
-              <span className="font-label text-label-md text-brand-dark truncate">{locationLabel}</span>
-              <span className="material-symbols-outlined text-[16px] text-muted-text shrink-0" aria-hidden="true">my_location</span>
+              <span className="font-label text-label-sm sm:text-label-md text-brand-dark truncate">{locationLabel}</span>
+              <span className="material-symbols-outlined text-[15px] text-muted-text shrink-0" aria-hidden="true">keyboard_arrow_down</span>
             </button>
           </div>
 
@@ -136,7 +136,7 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
             <button
               type="button"
               onClick={() => navigate('/cart')}
-              className="inline-flex items-center justify-center gap-gutter-sm px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors duration-state-change"
+              className="inline-flex items-center justify-center gap-gutter-sm px-3.5 sm:px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors duration-state-change"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">shopping_bag</span>
               <span className="hidden sm:inline">Cart</span>
@@ -145,6 +145,25 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
               </span>
             </button>
           </div>
+        </div>
+
+        {/* Mobile Compact Search Row */}
+        <div className="md:hidden px-gutter-md pb-2.5">
+          <form
+            onSubmit={submitSearch}
+            role="search"
+            className="flex items-center gap-2 w-full bg-surface-subtle border border-brand-light rounded-full px-3.5 py-2 focus-within:border-brand-dark transition-colors"
+          >
+            <span className="material-symbols-outlined text-[18px] text-brand-orange" aria-hidden="true">search</span>
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              aria-label="Search restaurants or dishes"
+              placeholder="Search restaurants, biryani, pizza..."
+              className="w-full bg-transparent border-0 p-0 text-body-sm text-brand-dark placeholder:text-muted-text focus:ring-0"
+            />
+          </form>
         </div>
       </header>
 

@@ -20,6 +20,7 @@ stitch_decuise_food_delivery_platform*/
 
 # External standalone payment gateway repo
 YouPI-PG-main/
+cloudflared-master/
 
 # Logs & OS
 *.log
