@@ -104,7 +104,7 @@ export const HomeDiscoveryPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2.5 md:gap-gutter-md">
+        <div className="grid grid-cols-3 lg:grid-cols-6 gap-3 md:gap-gutter-md">
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
@@ -112,38 +112,45 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-                className={`relative overflow-hidden flex flex-col items-center justify-center min-h-[100px] md:min-h-[112px] p-2.5 md:p-3 rounded-2xl border transition-all duration-150 ${
-                  cat.image
-                    ? active
-                      ? 'border-2 border-brand-dark ring-2 ring-brand-yellow shadow-sm'
-                      : 'border-brand-light hover:border-brand-dark'
-                    : active
-                      ? 'bg-brand-yellow border-brand-dark text-brand-dark shadow-sm gap-2'
-                      : 'bg-surface border-brand-light text-brand-dark hover:border-brand-dark gap-2'
-                }`}
+                className="group flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
               >
                 {cat.image ? (
                   <>
                     <img
                       src={cat.image}
                       alt={cat.label}
-                      className="absolute inset-0 w-full h-full object-cover scale-110"
+                      className={`w-20 h-20 md:w-24 md:h-24 object-contain mix-blend-multiply transition-transform duration-150 ${
+                        active ? 'scale-105' : 'group-hover:scale-105'
+                      }`}
                     />
-                    <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/75 to-transparent" />
-                    <span className="relative z-10 mt-auto font-label text-label-sm md:text-label-md text-white drop-shadow">
+                    <span
+                      className={`font-label text-label-sm md:text-label-md text-center transition-colors ${
+                        active
+                          ? 'text-brand-orange font-semibold border-b-2 border-brand-orange pb-0.5'
+                          : 'text-brand-dark group-hover:text-brand-orange'
+                      }`}
+                    >
                       {cat.label}
                     </span>
                   </>
                 ) : (
                   <>
                     <span
-                      className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center ${
+                      className={`w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center transition-colors ${
                         active ? 'bg-brand-dark text-brand-yellow' : 'bg-surface-subtle text-brand-orange'
                       }`}
                     >
-                      <span className="material-symbols-outlined text-[22px] md:text-[24px]" aria-hidden="true">{cat.icon}</span>
+                      <span className="material-symbols-outlined text-[24px] md:text-[26px]" aria-hidden="true">{cat.icon}</span>
                     </span>
-                    <span className="font-label text-label-sm md:text-label-md truncate w-full text-center">{cat.label}</span>
+                    <span
+                      className={`font-label text-label-sm md:text-label-md truncate w-full text-center transition-colors ${
+                        active
+                          ? 'text-brand-orange font-semibold border-b-2 border-brand-orange pb-0.5'
+                          : 'text-brand-dark group-hover:text-brand-orange'
+                      }`}
+                    >
+                      {cat.label}
+                    </span>
                   </>
                 )}
               </button>
