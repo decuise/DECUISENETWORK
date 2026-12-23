@@ -68,28 +68,19 @@ export const HomeDiscoveryPage: React.FC = () => {
     return list;
   }, [restaurants, rating4Plus, fastOnly, sortBy]);
 
+  const hasActiveFilters = Boolean(cuisine || openOnly || fastOnly || rating4Plus || sortBy !== 'default');
+
+  const resetAllFilters = () => {
+    setCuisine('');
+    setOpenOnly(false);
+    setFastOnly(false);
+    setRating4Plus(false);
+    setSortBy('default');
+  };
+
   return (
     <div>
-      {/* Compact Above-the-Fold Discovery Strip */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
-        <div className="bg-brand-dark text-brand-light rounded-2xl px-gutter-lg py-6 md:px-8 md:py-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-col gap-2 max-w-xl">
-            <h1 className="font-display text-headline-lg-mobile md:text-headline-lg text-brand-light text-balance">
-              Craving something fresh? Order in minutes.
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => document.getElementById('featured')?.scrollIntoView({ behavior: 'smooth' })}
-            className="self-start md:self-center inline-flex items-center gap-2 px-6 py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors shrink-0"
-          >
-            <span>Explore Kitchens</span>
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_downward</span>
-          </button>
-        </div>
-      </section>
-
-      {/* "What's on your mind?" Category Strip (4x2 on Mobile, 8-col on Desktop) */}
+      {/* "What's on your mind?" Category Strip (Top-of-Feed, Side-Scrollable on Mobile) */}
       <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
         <div className="flex items-center justify-between gap-gutter-md mb-3">
           <h2 className="font-headline text-headline-sm md:text-headline-md text-brand-dark">What&apos;s on your mind?</h2>
@@ -104,7 +95,7 @@ export const HomeDiscoveryPage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-start gap-4 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:grid lg:grid-cols-6 lg:gap-gutter-md lg:overflow-visible lg:pb-0">
+        <div className="flex items-start gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:grid lg:grid-cols-6 lg:gap-gutter-md lg:overflow-visible lg:pb-0">
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
@@ -112,17 +103,25 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-                className="group shrink-0 w-[84px] lg:w-auto flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
+                className="group shrink-0 w-[82px] sm:w-[92px] lg:w-auto flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
               >
                 {cat.image ? (
                   <>
-                    <img
-                      src={cat.image}
-                      alt={cat.label}
-                      className={`w-20 h-20 md:w-24 md:h-24 object-contain mix-blend-multiply transition-transform duration-150 ${
-                        active ? 'scale-105' : 'group-hover:scale-105'
+                    <span
+                      className={`w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center transition-all duration-150 ${
+                        active
+                          ? 'bg-brand-yellow/45 ring-2 ring-brand-orange/35'
+                          : 'bg-transparent group-hover:bg-surface-subtle/60'
                       }`}
-                    />
+                    >
+                      <img
+                        src={cat.image}
+                        alt={cat.label}
+                        className={`w-[74px] h-[74px] md:w-[88px] md:h-[88px] object-contain mix-blend-multiply transition-transform duration-150 ${
+                          active ? 'scale-105' : 'group-hover:scale-105'
+                        }`}
+                      />
+                    </span>
                     <span
                       className={`font-label text-label-sm md:text-label-md text-center transition-colors ${
                         active
@@ -159,9 +158,38 @@ export const HomeDiscoveryPage: React.FC = () => {
         </div>
       </section>
 
+      {/* Compact Discovery Promo Strip */}
+      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
+        <div className="bg-brand-dark text-brand-light rounded-2xl px-gutter-lg py-5 md:px-8 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-col gap-1 max-w-xl">
+            <h1 className="font-display text-headline-md md:text-headline-lg text-brand-light text-balance">
+              Craving something fresh? Order in minutes.
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => document.getElementById('featured')?.scrollIntoView({ behavior: 'smooth' })}
+            className="self-start md:self-center inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors shrink-0"
+          >
+            <span>Explore Kitchens</span>
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_downward</span>
+          </button>
+        </div>
+      </section>
+
       {/* Sticky Single-Row Filter & Sort Bar */}
       <div className="sticky top-[104px] md:top-16 z-30 bg-surface/95 backdrop-blur border-y border-brand-light mt-gutter-lg">
-        <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin py-2.5 flex items-center gap-2 overflow-x-auto">
+        <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin py-2.5 flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+          {activePill && activePill.cuisine && (
+            <button
+              type="button"
+              onClick={() => setCuisine('')}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm whitespace-nowrap shadow-sm hover:bg-orange-hover transition-colors"
+            >
+              <span>{activePill.label}</span>
+              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">close</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setOpenOnly((v) => !v)}
@@ -217,6 +245,15 @@ export const HomeDiscoveryPage: React.FC = () => {
           >
             Sort: Fastest
           </button>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="ml-auto px-3.5 py-1.5 rounded-full border border-brand-light bg-surface-subtle text-brand-dark font-label text-label-sm whitespace-nowrap hover:border-brand-dark transition-colors"
+            >
+              Reset
+            </button>
+          )}
         </div>
       </div>
 
