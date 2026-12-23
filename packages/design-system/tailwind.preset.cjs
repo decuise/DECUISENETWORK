@@ -4,7 +4,7 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        'brand-orange': '#D95326',
+        'brand-orange': '#FA2F01',
         'on-brand-orange': '#FFFFFF',
         'brand-yellow': '#F3E7B3',
         'brand-purple': '#6D4AA6',
@@ -19,9 +19,9 @@ module.exports = {
         'on-surface-muted': '#24231F',
         'muted-text': '#6E6B5E',
         'outline': '#E8E6E1',
-        'orange-tint': '#FBF0EC',
-        'on-orange-tint': '#9A3B1B',
-        'orange-hover': '#C4471D',
+        'orange-tint': '#FFF0EC',
+        'on-orange-tint': '#B82301',
+        'orange-hover': '#D92901',
         'yellow-tint': '#FAF6E6',
         'on-yellow-tint': '#5C4D17',
         'purple-tint': '#F2EEF9',
