@@ -74,10 +74,6 @@ export const HomeDiscoveryPage: React.FC = () => {
       <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
         <div className="bg-brand-dark text-brand-light rounded-2xl px-gutter-lg py-6 md:px-8 md:py-7 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex flex-col gap-2 max-w-xl">
-            <div className="inline-flex items-center gap-1.5 self-start px-3 py-1 rounded-full bg-brand-yellow text-brand-dark">
-              <span className="material-symbols-outlined text-[15px]" aria-hidden="true">bolt</span>
-              <span className="font-label text-label-sm">Zero-fee UPI &amp; fast doorstep delivery</span>
-            </div>
             <h1 className="font-display text-headline-lg-mobile md:text-headline-lg text-brand-light text-balance">
               Craving something fresh? Order in minutes.
             </h1>
