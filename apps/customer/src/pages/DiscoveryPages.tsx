@@ -6,12 +6,10 @@ import { apiClient } from '../lib/env';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 
-const CATEGORY_PILLS = [
+const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; icon: string }> = [
   { label: 'All', cuisine: '', icon: 'restaurant' },
   { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl' },
-  { label: 'Pizza', cuisine: 'Pizza', icon: 'local_pizza' },
-  { label: 'Burgers', cuisine: 'Burgers', icon: 'lunch_dining' },
-  { label: 'Ramen', cuisine: 'Ramen', icon: 'ramen_dining' },
+  { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood' },
   { label: 'Healthy', cuisine: 'Healthy', icon: 'eco' },
   { label: 'Italian', cuisine: 'Italian', icon: 'dinner_dining' },
   { label: 'Bowls', cuisine: 'Bowls', icon: 'bowl_food' },
@@ -31,12 +29,15 @@ export const HomeDiscoveryPage: React.FC = () => {
   const [fastOnly, setFastOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('default');
 
+  const activePill = CATEGORY_PILLS.find((p) => p.cuisine === cuisine);
+
   const load = async (qVal = query, cVal = cuisine, openVal = openOnly) => {
     setLoading(true);
     try {
+      const pill = CATEGORY_PILLS.find((p) => p.cuisine === cVal);
       const res = await apiClient.get<Restaurant[]>('/api/v1/restaurants', {
         q: qVal,
-        cuisine: cVal,
+        cuisine: pill?.match ? undefined : cVal,
         open_only: openVal ? 'true' : undefined,
       });
       setRestaurants(res.data ?? []);
@@ -53,6 +54,13 @@ export const HomeDiscoveryPage: React.FC = () => {
 
   const filteredRestaurants = useMemo(() => {
     let list = [...restaurants];
+    if (activePill?.match) {
+      const terms = activePill.match;
+      list = list.filter((r) => {
+        const hay = `${r.cuisine_types.join(' ')} ${r.name} ${r.description || ''}`.toLowerCase();
+        return terms.some((t) => hay.includes(t));
+      });
+    }
     if (rating4Plus) list = list.filter((r) => r.rating_avg >= 4.0);
     if (fastOnly) list = list.filter((r) => r.estimated_prep_minutes <= 30);
     if (sortBy === 'rating') list.sort((a, b) => b.rating_avg - a.rating_avg);
@@ -100,7 +108,7 @@ export const HomeDiscoveryPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-4 lg:grid-cols-8 gap-2.5 md:gap-gutter-md">
+        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2.5 md:gap-gutter-md">
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
