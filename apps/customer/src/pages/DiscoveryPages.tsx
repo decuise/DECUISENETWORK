@@ -11,7 +11,7 @@ const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; 
   { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl', image: '/categories/biryani.jpg' },
   { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood', image: '/categories/fast-food.jpg' },
   { label: 'Healthy', cuisine: 'Healthy', icon: 'eco', image: '/categories/healthy.jpg' },
-  { label: 'Italian', cuisine: 'Italian', icon: 'dinner_dining' },
+  { label: 'Multi Cuisine', cuisine: 'Multi Cuisine', match: ['multi', 'continental', 'italian', 'chinese', 'indian', 'north indian', 'south indian'], icon: 'dinner_dining' },
   { label: 'Bowls', cuisine: 'Bowls', icon: 'bowl_food', image: '/categories/bowls.jpg' },
 ];
 
