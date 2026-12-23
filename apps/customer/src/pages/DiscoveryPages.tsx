@@ -8,7 +8,7 @@ import { useAuth } from '../context/AuthContext';
 
 const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; icon: string; image?: string }> = [
   { label: 'All', cuisine: '', icon: 'restaurant', image: '/categories/all-foods.jpg' },
-  { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl' },
+  { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl', image: '/categories/biryani.jpg' },
   { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood', image: '/categories/fast-food.jpg' },
   { label: 'Healthy', cuisine: 'Healthy', icon: 'eco', image: '/categories/healthy.jpg' },
   { label: 'Italian', cuisine: 'Italian', icon: 'dinner_dining' },
