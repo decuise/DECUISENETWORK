@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { FoodCategory, MenuItem, Restaurant } from '@decuise/shared-types';
 import { formatMoney } from '@decuise/validation';
@@ -10,9 +10,19 @@ const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; 
   { label: 'All', cuisine: '', icon: 'restaurant', image: '/categories/all-foods.jpg' },
   { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl', image: '/categories/biryani.jpg' },
   { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood', image: '/categories/fast-food.jpg' },
+  { label: 'Tiffins', cuisine: 'South Indian', match: ['south indian', 'tiffin', 'dosa', 'idli', 'vada', 'poori', 'pongal', 'uthappam', 'breakfast'], icon: 'breakfast_dining', image: '/categories/tiffins.jpg' },
+  { label: 'Chinese', cuisine: 'Chinese', match: ['chinese', 'noodle', 'chowmein', 'fried rice', 'manchurian', 'momo', 'chilli'], icon: 'ramen_dining', image: '/categories/chinese.jpg' },
+  { label: 'Rolls', cuisine: 'Rolls', match: ['roll', 'wrap', 'shawarma', 'kathi', 'frankie'], icon: 'lunch_dining', image: '/categories/rolls.jpg' },
+  { label: 'Thalis', cuisine: 'Thali', match: ['thali', 'meal', 'andhra meal', 'veg meal', 'combo', 'homely'], icon: 'dinner_dining', image: '/categories/thalis.jpg' },
+  { label: 'Kebabs', cuisine: 'Kebabs', match: ['kebab', 'tandoor', 'grill', 'bbq', 'mandi', 'tikka', 'wings'], icon: 'outdoor_grill', image: '/categories/kebabs.jpg' },
+  { label: 'Snacks', cuisine: 'Street Food', match: ['street food', 'snack', 'chaat', 'samosa', 'pav bhaji', 'vada pav', 'pani puri', 'chole'], icon: 'bakery_dining', image: '/categories/snacks.jpg' },
+  { label: 'Desserts', cuisine: 'Desserts', match: ['dessert', 'cake', 'pastry', 'sweet', 'mithai', 'gulab jamun', 'brownie', 'waffle'], icon: 'cake', image: '/categories/desserts.jpg' },
+  { label: 'Ice Cream', cuisine: 'Ice Cream', match: ['ice cream', 'gelato', 'sundae', 'kulfi', 'frozen'], icon: 'icecream', image: '/categories/ice-cream.jpg' },
+  { label: 'Beverages', cuisine: 'Beverages', match: ['beverage', 'shake', 'milkshake', 'juice', 'lassi', 'smoothie', 'cold coffee', 'drink'], icon: 'local_cafe', image: '/categories/beverages.jpg' },
+  { label: 'Bakery', cuisine: 'Bakery', match: ['bakery', 'cafe', 'coffee', 'sandwich', 'croissant', 'cupcake', 'donut', 'doughnut'], icon: 'storefront', image: '/categories/bakery.jpg' },
   { label: 'Healthy', cuisine: 'Healthy', icon: 'eco', image: '/categories/healthy.jpg' },
-  { label: 'Multi Cuisine', cuisine: 'Multi Cuisine', match: ['multi', 'continental', 'italian', 'chinese', 'indian', 'north indian', 'south indian'], icon: 'dinner_dining', image: '/categories/multi-cuisine.jpg' },
   { label: 'Bowls', cuisine: 'Bowls', icon: 'bowl_food', image: '/categories/bowls.jpg' },
+  { label: 'Multi Cuisine', cuisine: 'Multi Cuisine', match: ['multi', 'continental', 'italian', 'chinese', 'indian', 'north indian', 'south indian'], icon: 'dinner_dining', image: '/categories/multi-cuisine.jpg' },
 ];
 
 type SortKey = 'default' | 'rating' | 'eta';
@@ -28,6 +38,14 @@ export const HomeDiscoveryPage: React.FC = () => {
   const [rating4Plus, setRating4Plus] = useState(false);
   const [fastOnly, setFastOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('default');
+  const categoryScrollRef = useRef<HTMLDivElement>(null);
+
+  const scrollCategories = (direction: 'left' | 'right') => {
+    categoryScrollRef.current?.scrollBy({
+      left: direction === 'left' ? -360 : 360,
+      behavior: 'smooth',
+    });
+  };
 
   const activePill = CATEGORY_PILLS.find((p) => p.cuisine === cuisine);
 
@@ -80,87 +98,45 @@ export const HomeDiscoveryPage: React.FC = () => {
 
   return (
     <div>
-<<<<<<< HEAD
-      {/* Hero Section (Stitch exact: surface-subtle + brand-yellow promo pill) */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-3 sm:pt-gutter-lg md:pt-gutter-xl">
-        <div className="bg-surface-subtle border border-brand-light rounded-xl p-4 sm:p-gutter-lg md:p-gutter-xl flex flex-col gap-2.5 sm:gap-gutter-md max-w-4xl">
-          <div className="inline-flex items-center gap-1.5 sm:gap-gutter-sm self-start px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full bg-brand-yellow text-brand-dark">
-            <span className="material-symbols-outlined text-[14px] sm:text-[16px]" aria-hidden="true">bolt</span>
-            <span className="font-label text-label-sm">Fast delivery from local kitchens</span>
-          </div>
-
-          <h1 className="font-display text-[22px] leading-[28px] tracking-[-0.3px] sm:text-display-lg-mobile md:text-display-lg text-brand-dark text-balance">
-            Fresh meals from local kitchens, delivered fast.
-          </h1>
-
-          <p className="font-body text-[13px] leading-[18px] sm:text-body-lg text-muted-text text-pretty max-w-prose">
-            Discover neighborhood restaurants, browse live menus, and track your order from kitchen to door.
-          </p>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void load();
-            }}
-            role="search"
-            className="flex flex-row items-center gap-2 sm:gap-gutter-sm pt-0.5 sm:pt-gutter-xs"
-          >
-            <div className="flex items-center gap-2 sm:gap-gutter-sm flex-1 min-w-0 bg-surface border border-brand-light rounded-full px-3 py-2 sm:px-4 sm:py-3 focus-within:border-brand-dark transition-colors duration-state-change">
-              <span className="material-symbols-outlined text-[18px] sm:text-[20px] text-brand-orange shrink-0" aria-hidden="true">search</span>
-              <input
-                id="home-search-input"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search restaurants or cuisines..."
-                className="w-full min-w-0 bg-transparent border-0 p-0 text-body-sm sm:text-body-md text-brand-dark placeholder:text-muted-text focus:ring-0"
-              />
-            </div>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-gutter-sm px-4 py-2 sm:px-7 sm:py-3.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md sm:text-label-lg hover:bg-orange-hover transition-colors duration-state-change shrink-0"
-            >
-              <span className="sm:hidden">Find</span>
-              <span className="hidden sm:inline">Find food</span>
-            </button>
-          </form>
-        </div>
-      </section>
-
-      {/* Popular Food Categories */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-5 sm:pt-section">
-        <div className="flex items-center justify-between gap-gutter-md mb-3 sm:mb-gutter-md">
-          <h2 className="font-headline text-headline-sm sm:text-headline-md text-brand-dark">Popular food categories</h2>
-          <label className="inline-flex items-center gap-1.5 sm:gap-2 font-label text-label-sm sm:text-label-md text-brand-dark cursor-pointer shrink-0 whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={openOnly}
-              onChange={(e) => setOpenOnly(e.target.checked)}
-              className="rounded border-brand-light text-brand-orange focus:ring-brand-orange"
-            />
-            Open now only
-          </label>
-        </div>
-
-        <div className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory gap-2 pb-1 sm:pb-0 sm:overflow-visible sm:grid sm:grid-cols-8 sm:gap-gutter-sm md:gap-gutter-md">
-=======
-      {/* "What's on your mind?" Category Strip (Top-of-Feed, Side-Scrollable on Mobile) */}
+      {/* "What's on your mind?" Category Strip (Single-Row Carousel with Desktop Arrows) */}
       <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
         <div className="flex items-center justify-between gap-gutter-md mb-3">
           <h2 className="font-headline text-headline-sm md:text-headline-md text-brand-dark">What&apos;s on your mind?</h2>
-          {cuisine && (
-            <button
-              type="button"
-              onClick={() => setCuisine('')}
-              className="font-label text-label-sm text-brand-purple hover:underline"
-            >
-              Clear category
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            {cuisine && (
+              <button
+                type="button"
+                onClick={() => setCuisine('')}
+                className="font-label text-label-sm text-brand-purple hover:underline"
+              >
+                Clear category
+              </button>
+            )}
+            <div className="hidden lg:flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => scrollCategories('left')}
+                aria-label="Scroll categories left"
+                className="w-8 h-8 rounded-full border border-brand-light bg-surface hover:bg-surface-subtle hover:border-brand-dark flex items-center justify-center text-brand-dark transition-colors"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollCategories('right')}
+                aria-label="Scroll categories right"
+                className="w-8 h-8 rounded-full border border-brand-light bg-surface hover:bg-surface-subtle hover:border-brand-dark flex items-center justify-center text-brand-dark transition-colors"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-start gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:grid lg:grid-cols-6 lg:gap-gutter-md lg:overflow-visible lg:pb-0">
->>>>>>> 03b650909c9b0e8f32b0c80456a56e014204c1d5
+        <div
+          ref={categoryScrollRef}
+          className="flex items-start gap-3 md:gap-5 overflow-x-auto pb-1 scroll-smooth [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        >
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
@@ -168,17 +144,7 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-<<<<<<< HEAD
-                className={`shrink-0 w-[72px] sm:w-auto snap-start flex flex-col items-center gap-1.5 sm:gap-gutter-sm p-2.5 sm:p-3 rounded-lg border transition-colors duration-state-change ${
-                  active
-                    ? 'bg-orange-tint border-brand-orange text-on-orange-tint'
-                    : 'bg-surface border-brand-light text-brand-dark hover:border-brand-dark'
-                }`}
-              >
-                <span className="material-symbols-outlined text-[22px] sm:text-[24px]" aria-hidden="true">{cat.icon}</span>
-                <span className="font-label text-label-sm sm:text-label-md whitespace-nowrap">{cat.label}</span>
-=======
-                className="group shrink-0 w-[82px] sm:w-[92px] lg:w-auto flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
+                className="group shrink-0 w-[82px] sm:w-[92px] lg:w-[108px] flex flex-col items-center justify-start gap-1.5 bg-transparent py-1 transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none"
               >
                 {cat.image ? (
                   <>
@@ -227,18 +193,12 @@ export const HomeDiscoveryPage: React.FC = () => {
                     </span>
                   </>
                 )}
->>>>>>> 03b650909c9b0e8f32b0c80456a56e014204c1d5
               </button>
             );
           })}
         </div>
       </section>
 
-<<<<<<< HEAD
-      {/* Featured Restaurants Grid */}
-      <section id="featured" className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-6 sm:pt-section">
-        <div className="flex items-center justify-between gap-gutter-md mb-gutter-md">
-=======
       {/* Compact Discovery Promo Strip */}
       <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
         <div className="bg-brand-dark text-brand-light rounded-2xl px-gutter-lg py-5 md:px-8 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -341,7 +301,6 @@ export const HomeDiscoveryPage: React.FC = () => {
       {/* Restaurants Grid */}
       <section id="featured" className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
         <div className="flex items-center justify-between gap-gutter-md mb-4">
->>>>>>> 03b650909c9b0e8f32b0c80456a56e014204c1d5
           <h2 className="font-headline text-headline-md text-brand-dark">
             {cuisine ? `${cuisine} restaurants` : 'Restaurants to explore'}
           </h2>
