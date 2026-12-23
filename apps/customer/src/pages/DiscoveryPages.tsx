@@ -116,28 +116,40 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-                className={`flex flex-col items-center gap-2 p-2.5 md:p-3 rounded-2xl border transition-all duration-150 ${
-                  active
-                    ? 'bg-brand-yellow border-brand-dark text-brand-dark shadow-sm'
-                    : 'bg-surface border-brand-light text-brand-dark hover:border-brand-dark'
+                className={`relative overflow-hidden flex flex-col items-center justify-center min-h-[100px] md:min-h-[112px] p-2.5 md:p-3 rounded-2xl border transition-all duration-150 ${
+                  cat.image
+                    ? active
+                      ? 'border-2 border-brand-dark ring-2 ring-brand-yellow shadow-sm'
+                      : 'border-brand-light hover:border-brand-dark'
+                    : active
+                      ? 'bg-brand-yellow border-brand-dark text-brand-dark shadow-sm gap-2'
+                      : 'bg-surface border-brand-light text-brand-dark hover:border-brand-dark gap-2'
                 }`}
               >
-                <span
-                  className={`w-12 h-12 md:w-14 md:h-14 rounded-full flex items-center justify-center overflow-hidden ${
-                    cat.image
-                      ? 'bg-white border border-brand-light'
-                      : active
-                        ? 'bg-brand-dark text-brand-yellow'
-                        : 'bg-surface-subtle text-brand-orange'
-                  }`}
-                >
-                  {cat.image ? (
-                    <img src={cat.image} alt={cat.label} className="w-full h-full object-cover scale-110" />
-                  ) : (
-                    <span className="material-symbols-outlined text-[22px] md:text-[24px]" aria-hidden="true">{cat.icon}</span>
-                  )}
-                </span>
-                <span className="font-label text-label-sm md:text-label-md truncate w-full text-center">{cat.label}</span>
+                {cat.image ? (
+                  <>
+                    <img
+                      src={cat.image}
+                      alt={cat.label}
+                      className="absolute inset-0 w-full h-full object-cover scale-110"
+                    />
+                    <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/75 to-transparent" />
+                    <span className="relative z-10 mt-auto font-label text-label-sm md:text-label-md text-white drop-shadow">
+                      {cat.label}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center ${
+                        active ? 'bg-brand-dark text-brand-yellow' : 'bg-surface-subtle text-brand-orange'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[22px] md:text-[24px]" aria-hidden="true">{cat.icon}</span>
+                    </span>
+                    <span className="font-label text-label-sm md:text-label-md truncate w-full text-center">{cat.label}</span>
+                  </>
+                )}
               </button>
             );
           })}
