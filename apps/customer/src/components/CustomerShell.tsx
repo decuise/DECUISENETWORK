@@ -22,7 +22,7 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body antialiased">
       {/* Sticky Compact Header (Stitch exact) */}
-      <header className="sticky top-0 z-40 bg-surface border-b border-brand-light">
+      <header className="sticky top-0 z-40 bg-surface border-b border-brand-light pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin h-16 flex items-center justify-between gap-gutter-md">
           {/* Left: Logo + Delivery Location */}
           <div className="flex items-center gap-gutter-md lg:gap-gutter-lg shrink-0">
@@ -148,7 +148,7 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
         </div>
       </header>
 
-      <main className="flex-1 pb-24 md:pb-section">{children}</main>
+      <main className="flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-section">{children}</main>
 
       {/* Desktop Footer */}
       <footer className="hidden md:block bg-surface-subtle border-t border-brand-light">
@@ -168,24 +168,74 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
       </footer>
 
       {/* Mobile Bottom Navigation */}
-      <nav aria-label="Mobile bottom navigation" className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-brand-light px-2 py-2 grid grid-cols-5">
-        <Link to="/" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/' ? 'text-brand-orange' : 'text-muted-text'}`}>
+      <nav
+        aria-label="Mobile bottom navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-surface border-t border-brand-light px-1 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] grid grid-cols-5 shadow-[0_-2px_10px_rgba(36,35,31,0.06)]"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            if (location.pathname !== '/') {
+              navigate('/');
+            } else {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
+            location.pathname === '/' && location.hash !== '#featured' ? 'text-brand-orange' : 'text-muted-text'
+          }`}
+        >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">home</span>
           <span className="font-label text-label-sm">Home</span>
-        </Link>
-        <Link to="/discover" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/discover' ? 'text-brand-orange' : 'text-muted-text'}`}>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const focusSearch = () => {
+              const input = document.getElementById('home-search-input') as HTMLInputElement | null;
+              if (input) {
+                input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                setTimeout(() => input.focus(), 200);
+              }
+            };
+            if (location.pathname !== '/') {
+              navigate('/');
+              setTimeout(focusSearch, 150);
+            } else {
+              focusSearch();
+            }
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
+            location.pathname === '/discover' || location.hash === '#featured' ? 'text-brand-orange' : 'text-muted-text'
+          }`}
+        >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">search</span>
           <span className="font-label text-label-sm">Explore</span>
-        </Link>
-        <Link to="/favourites" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/favourites' ? 'text-brand-orange' : 'text-muted-text'}`}>
+        </button>
+        <Link
+          to="/favourites"
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
+            location.pathname === '/favourites' ? 'text-brand-orange' : 'text-muted-text'
+          }`}
+        >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">favorite</span>
           <span className="font-label text-label-sm">Saved</span>
         </Link>
-        <Link to="/orders" className={`flex flex-col items-center gap-0.5 ${location.pathname.startsWith('/orders') ? 'text-brand-orange' : 'text-muted-text'}`}>
+        <Link
+          to="/orders"
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
+            location.pathname.startsWith('/orders') ? 'text-brand-orange' : 'text-muted-text'
+          }`}
+        >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">receipt_long</span>
           <span className="font-label text-label-sm">Orders</span>
         </Link>
-        <Link to={user ? '/profile' : '/login'} className={`flex flex-col items-center gap-0.5 ${location.pathname === '/profile' || location.pathname === '/login' ? 'text-brand-orange' : 'text-muted-text'}`}>
+        <Link
+          to={user ? '/profile' : '/login'}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
+            location.pathname === '/profile' || location.pathname === '/login' ? 'text-brand-orange' : 'text-muted-text'
+          }`}
+        >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">person</span>
           <span className="font-label text-label-sm">{user ? 'Profile' : 'Sign in'}</span>
         </Link>

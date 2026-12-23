@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Decuise Rider</string>
+    <string name="title_activity_main">Decuise Rider</string>
+    <string name="package_name">com.decuise.rider</string>
+    <string name="custom_url_scheme">com.decuise.rider</string>
+</resources>

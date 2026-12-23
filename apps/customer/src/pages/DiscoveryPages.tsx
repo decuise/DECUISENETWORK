@@ -49,18 +49,18 @@ export const HomeDiscoveryPage: React.FC = () => {
   return (
     <div>
       {/* Hero Section (Stitch exact: surface-subtle + brand-yellow promo pill) */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg md:pt-gutter-xl">
-        <div className="bg-surface-subtle border border-brand-light rounded-xl p-gutter-lg md:p-gutter-xl flex flex-col gap-gutter-md max-w-4xl">
-          <div className="inline-flex items-center gap-gutter-sm self-start px-3 py-1 rounded-full bg-brand-yellow text-brand-dark">
-            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">bolt</span>
+      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-3 sm:pt-gutter-lg md:pt-gutter-xl">
+        <div className="bg-surface-subtle border border-brand-light rounded-xl p-4 sm:p-gutter-lg md:p-gutter-xl flex flex-col gap-2.5 sm:gap-gutter-md max-w-4xl">
+          <div className="inline-flex items-center gap-1.5 sm:gap-gutter-sm self-start px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full bg-brand-yellow text-brand-dark">
+            <span className="material-symbols-outlined text-[14px] sm:text-[16px]" aria-hidden="true">bolt</span>
             <span className="font-label text-label-sm">Fast delivery from local kitchens</span>
           </div>
 
-          <h1 className="font-display text-display-lg-mobile md:text-display-lg text-brand-dark text-balance">
+          <h1 className="font-display text-[22px] leading-[28px] tracking-[-0.3px] sm:text-display-lg-mobile md:text-display-lg text-brand-dark text-balance">
             Fresh meals from local kitchens, delivered fast.
           </h1>
 
-          <p className="font-body text-body-lg text-muted-text text-pretty max-w-prose">
+          <p className="font-body text-[13px] leading-[18px] sm:text-body-lg text-muted-text text-pretty max-w-prose">
             Discover neighborhood restaurants, browse live menus, and track your order from kitchen to door.
           </p>
 
@@ -70,33 +70,35 @@ export const HomeDiscoveryPage: React.FC = () => {
               void load();
             }}
             role="search"
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm pt-gutter-xs"
+            className="flex flex-row items-center gap-2 sm:gap-gutter-sm pt-0.5 sm:pt-gutter-xs"
           >
-            <div className="flex items-center gap-gutter-sm flex-1 bg-surface border border-brand-light rounded-full px-4 py-3 focus-within:border-brand-dark transition-colors duration-state-change">
-              <span className="material-symbols-outlined text-[20px] text-brand-orange" aria-hidden="true">search</span>
+            <div className="flex items-center gap-2 sm:gap-gutter-sm flex-1 min-w-0 bg-surface border border-brand-light rounded-full px-3 py-2 sm:px-4 sm:py-3 focus-within:border-brand-dark transition-colors duration-state-change">
+              <span className="material-symbols-outlined text-[18px] sm:text-[20px] text-brand-orange shrink-0" aria-hidden="true">search</span>
               <input
+                id="home-search-input"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search restaurants or cuisines..."
-                className="w-full bg-transparent border-0 p-0 text-body-md text-brand-dark placeholder:text-muted-text focus:ring-0"
+                className="w-full min-w-0 bg-transparent border-0 p-0 text-body-sm sm:text-body-md text-brand-dark placeholder:text-muted-text focus:ring-0"
               />
             </div>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-gutter-sm px-7 py-3.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover transition-colors duration-state-change shrink-0"
+              className="inline-flex items-center justify-center gap-gutter-sm px-4 py-2 sm:px-7 sm:py-3.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md sm:text-label-lg hover:bg-orange-hover transition-colors duration-state-change shrink-0"
             >
-              Find food
+              <span className="sm:hidden">Find</span>
+              <span className="hidden sm:inline">Find food</span>
             </button>
           </form>
         </div>
       </section>
 
       {/* Popular Food Categories */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-section">
-        <div className="flex items-center justify-between gap-gutter-md mb-gutter-md">
-          <h2 className="font-headline text-headline-md text-brand-dark">Popular food categories</h2>
-          <label className="inline-flex items-center gap-2 font-label text-label-md text-brand-dark cursor-pointer">
+      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-5 sm:pt-section">
+        <div className="flex items-center justify-between gap-gutter-md mb-3 sm:mb-gutter-md">
+          <h2 className="font-headline text-headline-sm sm:text-headline-md text-brand-dark">Popular food categories</h2>
+          <label className="inline-flex items-center gap-1.5 sm:gap-2 font-label text-label-sm sm:text-label-md text-brand-dark cursor-pointer shrink-0 whitespace-nowrap">
             <input
               type="checkbox"
               checked={openOnly}
@@ -107,7 +109,7 @@ export const HomeDiscoveryPage: React.FC = () => {
           </label>
         </div>
 
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-gutter-sm md:gap-gutter-md">
+        <div className="flex overflow-x-auto no-scrollbar snap-x snap-mandatory gap-2 pb-1 sm:pb-0 sm:overflow-visible sm:grid sm:grid-cols-8 sm:gap-gutter-sm md:gap-gutter-md">
           {CATEGORY_PILLS.map((cat) => {
             const active = cuisine === cat.cuisine;
             return (
@@ -115,14 +117,14 @@ export const HomeDiscoveryPage: React.FC = () => {
                 key={cat.label}
                 type="button"
                 onClick={() => setCuisine(cat.cuisine)}
-                className={`flex flex-col items-center gap-gutter-sm p-3 rounded-lg border transition-colors duration-state-change ${
+                className={`shrink-0 w-[72px] sm:w-auto snap-start flex flex-col items-center gap-1.5 sm:gap-gutter-sm p-2.5 sm:p-3 rounded-lg border transition-colors duration-state-change ${
                   active
                     ? 'bg-orange-tint border-brand-orange text-on-orange-tint'
                     : 'bg-surface border-brand-light text-brand-dark hover:border-brand-dark'
                 }`}
               >
-                <span className="material-symbols-outlined text-[24px]" aria-hidden="true">{cat.icon}</span>
-                <span className="font-label text-label-md">{cat.label}</span>
+                <span className="material-symbols-outlined text-[22px] sm:text-[24px]" aria-hidden="true">{cat.icon}</span>
+                <span className="font-label text-label-sm sm:text-label-md whitespace-nowrap">{cat.label}</span>
               </button>
             );
           })}
@@ -130,7 +132,7 @@ export const HomeDiscoveryPage: React.FC = () => {
       </section>
 
       {/* Featured Restaurants Grid */}
-      <section id="featured" className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-section">
+      <section id="featured" className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-6 sm:pt-section">
         <div className="flex items-center justify-between gap-gutter-md mb-gutter-md">
           <h2 className="font-headline text-headline-md text-brand-dark">
             {cuisine ? `${cuisine} restaurants` : 'Featured restaurants'}

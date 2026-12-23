@@ -1,1 +1,10 @@
 @import '../../../packages/design-system/src/stitch.css';
+
+/* Hide scrollbars for mobile horizontal carousels while keeping swipe scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
