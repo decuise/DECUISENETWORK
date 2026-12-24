@@ -8,7 +8,7 @@ import { useAuth } from '../context/AuthContext';
 
 const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; icon: string; image?: string }> = [
   { label: 'All', cuisine: '', icon: 'restaurant', image: '/categories/all-foods.jpg' },
-  { label: 'Biryani', cuisine: 'Indian', icon: 'rice_bowl', image: '/categories/biryani.jpg' },
+  { label: 'Biryani', cuisine: 'Biryani', match: ['biryani', 'biriyani', 'dum', 'hyderabadi', 'pulao', 'mandi'], icon: 'rice_bowl', image: '/categories/biryani.jpg' },
   { label: 'Fast Food', cuisine: 'Fast Food', match: ['fast food', 'pizza', 'burger', 'ramen'], icon: 'fastfood', image: '/categories/fast-food.jpg' },
   { label: 'Tiffins', cuisine: 'South Indian', match: ['south indian', 'tiffin', 'dosa', 'idli', 'vada', 'poori', 'pongal', 'uthappam', 'breakfast'], icon: 'breakfast_dining', image: '/categories/tiffins.jpg' },
   { label: 'Chinese', cuisine: 'Chinese', match: ['chinese', 'noodle', 'chowmein', 'fried rice', 'manchurian', 'momo', 'chilli'], icon: 'ramen_dining', image: '/categories/chinese.jpg' },
@@ -20,8 +20,8 @@ const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; 
   { label: 'Ice Cream', cuisine: 'Ice Cream', match: ['ice cream', 'gelato', 'sundae', 'kulfi', 'frozen'], icon: 'icecream', image: '/categories/ice-cream.jpg' },
   { label: 'Beverages', cuisine: 'Beverages', match: ['beverage', 'shake', 'milkshake', 'juice', 'lassi', 'smoothie', 'cold coffee', 'drink'], icon: 'local_cafe', image: '/categories/beverages.jpg' },
   { label: 'Bakery', cuisine: 'Bakery', match: ['bakery', 'cafe', 'coffee', 'sandwich', 'croissant', 'cupcake', 'donut', 'doughnut'], icon: 'storefront', image: '/categories/bakery.jpg' },
-  { label: 'Healthy', cuisine: 'Healthy', icon: 'eco', image: '/categories/healthy.jpg' },
-  { label: 'Bowls', cuisine: 'Bowls', icon: 'bowl_food', image: '/categories/bowls.jpg' },
+  { label: 'Healthy', cuisine: 'Healthy', match: ['healthy', 'salad', 'diet', 'protein', 'keto', 'fit', 'oat'], icon: 'eco', image: '/categories/healthy.jpg' },
+  { label: 'Bowls', cuisine: 'Bowls', match: ['bowl', 'bowls', 'rice bowl', 'buddha', 'poke', 'khichdi'], icon: 'bowl_food', image: '/categories/bowls.jpg' },
   { label: 'Multi Cuisine', cuisine: 'Multi Cuisine', match: ['multi', 'continental', 'italian', 'chinese', 'indian', 'north indian', 'south indian'], icon: 'dinner_dining', image: '/categories/multi-cuisine.jpg' },
 ];
 
@@ -31,6 +31,7 @@ export const HomeDiscoveryPage: React.FC = () => {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [menuSearchMap, setMenuSearchMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState(params.get('q') || '');
   const [cuisine, setCuisine] = useState('');
@@ -49,16 +50,39 @@ export const HomeDiscoveryPage: React.FC = () => {
 
   const activePill = CATEGORY_PILLS.find((p) => p.cuisine === cuisine);
 
-  const load = async (qVal = query, cVal = cuisine, openVal = openOnly) => {
+  const load = async (qVal = query, openVal = openOnly) => {
     setLoading(true);
     try {
-      const pill = CATEGORY_PILLS.find((p) => p.cuisine === cVal);
       const res = await apiClient.get<Restaurant[]>('/api/v1/restaurants', {
         q: qVal,
-        cuisine: pill?.match ? undefined : cVal,
         open_only: openVal ? 'true' : undefined,
       });
-      setRestaurants(res.data ?? []);
+      const list = res.data ?? [];
+      setRestaurants(list);
+
+      // Index each restaurant's actual menu category & item names so category filters match added recipes
+      if (list.length > 0) {
+        const entries = await Promise.allSettled(
+          list.map(async (r) => {
+            const mRes = await apiClient.get<{ categories: FoodCategory[]; items: MenuItem[] }>(`/api/v1/restaurants/${r.id}/menu`);
+            const catNames = (mRes.data?.categories ?? []).map((c) => c.name).join(' ');
+            const itemNames = (mRes.data?.items ?? [])
+              .filter((it) => it.is_available !== false)
+              .map((it) => `${it.name} ${it.description || ''}`)
+              .join(' ');
+            return [r.id, `${catNames} ${itemNames}`] as const;
+          })
+        );
+        const nextMap: Record<string, string> = {};
+        for (const entry of entries) {
+          if (entry.status === 'fulfilled') {
+            nextMap[entry.value[0]] = entry.value[1];
+          }
+        }
+        setMenuSearchMap(nextMap);
+      } else {
+        setMenuSearchMap({});
+      }
     } finally {
       setLoading(false);
     }
@@ -67,15 +91,15 @@ export const HomeDiscoveryPage: React.FC = () => {
   useEffect(() => {
     const qParam = params.get('q') || '';
     setQuery(qParam);
-    void load(qParam, cuisine, openOnly);
-  }, [params, cuisine, openOnly]);
+    void load(qParam, openOnly);
+  }, [params, openOnly]);
 
   const filteredRestaurants = useMemo(() => {
     let list = [...restaurants];
-    if (activePill?.match) {
-      const terms = activePill.match;
+    if (activePill?.cuisine) {
+      const terms = activePill.match ?? [activePill.cuisine.toLowerCase()];
       list = list.filter((r) => {
-        const hay = `${r.cuisine_types.join(' ')} ${r.name} ${r.description || ''}`.toLowerCase();
+        const hay = `${r.cuisine_types.join(' ')} ${r.name} ${r.description || ''} ${menuSearchMap[r.id] || ''}`.toLowerCase();
         return terms.some((t) => hay.includes(t));
       });
     }
@@ -84,7 +108,7 @@ export const HomeDiscoveryPage: React.FC = () => {
     if (sortBy === 'rating') list.sort((a, b) => b.rating_avg - a.rating_avg);
     else if (sortBy === 'eta') list.sort((a, b) => a.estimated_prep_minutes - b.estimated_prep_minutes);
     return list;
-  }, [restaurants, rating4Plus, fastOnly, sortBy]);
+  }, [restaurants, activePill, menuSearchMap, rating4Plus, fastOnly, sortBy]);
 
   const hasActiveFilters = Boolean(cuisine || openOnly || fastOnly || rating4Plus || sortBy !== 'default');
 
