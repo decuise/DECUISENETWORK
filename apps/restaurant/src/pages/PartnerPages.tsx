@@ -454,14 +454,31 @@ export const PartnerOrdersPage: React.FC = () => {
   );
 };
 
+const PLATFORM_CATEGORIES = [
+  'Biryani',
+  'Fast Food',
+  'Tiffins',
+  'Chinese',
+  'Rolls',
+  'Thalis',
+  'Kebabs',
+  'Snacks',
+  'Desserts',
+  'Ice Cream',
+  'Beverages',
+  'Bakery',
+  'Healthy',
+  'Bowls',
+  'Multi Cuisine',
+] as const;
+
 export const PartnerMenuPage: React.FC = () => {
   const { user } = useAuth();
   const [categories, setCategories] = useState<FoodCategory[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
-  const [catName, setCatName] = useState('');
   const [itemName, setItemName] = useState('');
   const [itemPrice, setItemPrice] = useState('');
-  const [itemCatId, setItemCatId] = useState('');
+  const [itemCatName, setItemCatName] = useState<string>(PLATFORM_CATEGORIES[0]);
   const [itemDesc, setItemDesc] = useState('');
   const [isVeg, setIsVeg] = useState(true);
 
@@ -469,13 +486,9 @@ export const PartnerMenuPage: React.FC = () => {
   const [menuErr, setMenuErr] = useState('');
   const [catErr, setCatErr] = useState('');
 
-  // Inline category edit
-  const [editingCatId, setEditingCatId] = useState<string | null>(null);
-  const [editingCatName, setEditingCatName] = useState('');
-
   // Inline menu item edit
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
-  const [editItemCatId, setEditItemCatId] = useState('');
+  const [editItemCatName, setEditItemCatName] = useState('');
   const [editItemName, setEditItemName] = useState('');
   const [editItemPrice, setEditItemPrice] = useState('');
   const [editItemDesc, setEditItemDesc] = useState('');
@@ -487,35 +500,32 @@ export const PartnerMenuPage: React.FC = () => {
     const cats = res.data?.categories ?? [];
     setCategories(cats);
     setItems(res.data?.items ?? []);
-    if (!itemCatId && cats[0]) setItemCatId(cats[0].id);
   };
   useEffect(() => { void load(); }, [user?.restaurant_id]);
 
-  const addCategory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCatErr('');
-    try {
-      await apiClient.post('/api/v1/partner/categories', { name: catName });
-      setCatName('');
-      await load();
-    } catch (err) {
-      setCatErr(err instanceof Error ? err.message : 'Unable to create category.');
-    }
-  };
+  // Combine standardized platform categories with any legacy custom categories already on this restaurant
+  const allCategoryNames = Array.from(
+    new Set([
+      ...PLATFORM_CATEGORIES,
+      ...categories.map((c) => c.name.trim()).filter(Boolean),
+    ])
+  );
 
-  const saveCategoryEdit = async (cat: FoodCategory) => {
-    setCatErr('');
-    if (!editingCatName.trim()) return;
-    try {
-      await apiClient.put(`/api/v1/partner/categories/${cat.id}`, {
-        name: editingCatName.trim(),
-        description: cat.description || '',
-      });
-      setEditingCatId(null);
-      await load();
-    } catch (err) {
-      setCatErr(err instanceof Error ? err.message : 'Unable to update category.');
+  const findCategoryByName = (name: string) =>
+    categories.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase());
+
+  const resolveCategoryId = async (name: string): Promise<string> => {
+    const existing = findCategoryByName(name);
+    if (existing) return existing.id;
+    const created = await apiClient.post<FoodCategory>('/api/v1/partner/categories', { name: name.trim() });
+    if (created.data?.id) return created.data.id;
+    // Fallback re-fetch in case backend returned empty body
+    if (user?.restaurant_id) {
+      const res = await apiClient.get<{ categories: FoodCategory[]; items: MenuItem[] }>(`/api/v1/restaurants/${user.restaurant_id}/menu`);
+      const match = (res.data?.categories ?? []).find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase());
+      if (match) return match.id;
     }
+    throw new Error(`Unable to assign category "${name}".`);
   };
 
   const deleteCategory = async (cat: FoodCategory) => {
@@ -533,8 +543,9 @@ export const PartnerMenuPage: React.FC = () => {
     e.preventDefault();
     setMenuErr('');
     try {
+      const resolvedCatId = await resolveCategoryId(itemCatName);
       await apiClient.post('/api/v1/partner/menu-items', {
-        category_id: itemCatId,
+        category_id: resolvedCatId,
         name: itemName,
         description: itemDesc,
         price_minor: Math.round(parseFloat(itemPrice) * 100),
@@ -553,7 +564,8 @@ export const PartnerMenuPage: React.FC = () => {
   const startItemEdit = (item: MenuItem) => {
     setMenuErr('');
     setEditingItemId(item.id);
-    setEditItemCatId(item.category_id);
+    const existingCat = categories.find((c) => c.id === item.category_id);
+    setEditItemCatName(existingCat?.name || PLATFORM_CATEGORIES[0]);
     setEditItemName(item.name);
     setEditItemPrice((item.price_minor / 100).toFixed(2));
     setEditItemDesc(item.description || '');
@@ -568,8 +580,9 @@ export const PartnerMenuPage: React.FC = () => {
       return;
     }
     try {
+      const resolvedCatId = await resolveCategoryId(editItemCatName || PLATFORM_CATEGORIES[0]);
       await apiClient.put(`/api/v1/partner/menu-items/${item.id}`, {
-        category_id: editItemCatId || item.category_id,
+        category_id: resolvedCatId,
         name: editItemName.trim(),
         description: editItemDesc.trim(),
         price_minor: Math.round(parsedPrice * 100),
@@ -612,83 +625,74 @@ export const PartnerMenuPage: React.FC = () => {
       ? items
       : items.filter((it) => it.category_id === selectedCatFilter);
 
+  const legacyCategories = categories.filter(
+    (c) => !PLATFORM_CATEGORIES.some((p) => p.toLowerCase() === c.name.trim().toLowerCase())
+  );
+
   return (
     <div className="flex flex-col gap-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg items-start">
         <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
-          <form onSubmit={addCategory} className="flex flex-col gap-3">
-            <h2 className="font-headline text-headline-sm text-brand-dark">Add Food Category</h2>
-            <input placeholder="Category Name" value={catName} onChange={(e) => setCatName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
-            <button type="submit" className="self-start px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Create Category</button>
-          </form>
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">Platform Food Categories</h2>
+            <p className="font-body text-body-sm text-muted-text mt-1">
+              Standardized decuise categories synced with the customer site. Select one directly when adding a menu item.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {PLATFORM_CATEGORIES.map((name) => {
+              const matched = findCategoryByName(name);
+              const count = matched ? items.filter((it) => it.category_id === matched.id).length : 0;
+              const active = matched ? selectedCatFilter === matched.id : false;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => {
+                    setItemCatName(name);
+                    if (matched) setSelectedCatFilter(matched.id);
+                    else setSelectedCatFilter('ALL');
+                  }}
+                  className={`px-3 py-1.5 rounded-full border font-label text-label-sm transition-colors ${
+                    active || itemCatName === name
+                      ? 'bg-orange-tint border-brand-orange text-on-orange-tint'
+                      : 'bg-surface-subtle border-brand-light text-brand-dark hover:border-brand-dark'
+                  }`}
+                >
+                  {name} ({count})
+                </button>
+              );
+            })}
+          </div>
 
           {catErr && <p className="font-body text-body-sm text-error">{catErr}</p>}
 
-          <div className="border-t border-brand-light pt-3 flex flex-col gap-2">
-            <div className="font-label text-label-sm text-muted-text uppercase">Added Categories ({categories.length})</div>
-            {categories.length === 0 ? (
-              <p className="font-body text-body-sm text-muted-text">No categories added yet.</p>
-            ) : (
-              <div className="flex flex-col gap-2 max-h-56 overflow-y-auto pr-1">
-                {categories.map((c) => (
+          {legacyCategories.length > 0 && (
+            <div className="border-t border-brand-light pt-3 flex flex-col gap-2">
+              <div className="font-label text-label-sm text-muted-text uppercase">Existing Custom Categories ({legacyCategories.length})</div>
+              <div className="flex flex-col gap-2 max-h-40 overflow-y-auto pr-1">
+                {legacyCategories.map((c) => (
                   <div key={c.id} className="flex items-center justify-between gap-2 px-3 py-2 rounded-DEFAULT bg-surface-subtle border border-brand-light">
-                    {editingCatId === c.id ? (
-                      <div className="flex items-center gap-2 flex-1">
-                        <input
-                          value={editingCatName}
-                          onChange={(e) => setEditingCatName(e.target.value)}
-                          className="flex-1 rounded-DEFAULT bg-surface border border-brand-light px-2.5 py-1 text-body-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void saveCategoryEdit(c)}
-                          className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingCatId(null)}
-                          className="px-2.5 py-1 rounded-full bg-surface border border-brand-light font-label text-label-sm"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <span className="font-body text-body-md font-medium text-brand-dark">{c.name}</span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingCatId(c.id);
-                              setEditingCatName(c.name);
-                            }}
-                            className="px-2.5 py-1 rounded-full bg-surface border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteCategory(c)}
-                            className="px-2.5 py-1 rounded-full bg-error/10 border border-error/30 font-label text-label-sm text-error hover:bg-error hover:text-white transition-colors"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </>
-                    )}
+                    <span className="font-body text-body-md font-medium text-brand-dark">{c.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => void deleteCategory(c)}
+                      className="px-2.5 py-1 rounded-full bg-error/10 border border-error/30 font-label text-label-sm text-error hover:bg-error hover:text-white transition-colors"
+                    >
+                      Delete
+                    </button>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         <form onSubmit={addItem} className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
           <h2 className="font-headline text-headline-sm text-brand-dark">Add Menu Item</h2>
-          <select value={itemCatId} onChange={(e) => setItemCatId(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md">
-            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          <select value={itemCatName} onChange={(e) => setItemCatName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md">
+            {allCategoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
           <div className="grid grid-cols-2 gap-2">
             <input placeholder="Item Name" value={itemName} onChange={(e) => setItemName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
@@ -773,11 +777,11 @@ export const PartnerMenuPage: React.FC = () => {
                       <td colSpan={5} className="p-3">
                         <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-center">
                           <select
-                            value={editItemCatId}
-                            onChange={(e) => setEditItemCatId(e.target.value)}
+                            value={editItemCatName}
+                            onChange={(e) => setEditItemCatName(e.target.value)}
                             className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-1.5 text-body-sm"
                           >
-                            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            {allCategoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
                           </select>
                           <input
                             value={editItemName}
