@@ -50,9 +50,15 @@ export const DecuisePayHub: React.FC = () => {
   // Observers tab
   const [observers, setObservers] = useState<GenericRecord | null>(null);
   const [gmailStatus, setGmailStatus] = useState<GenericRecord | null>(null);
+  const [gmailClientId, setGmailClientId] = useState('');
+  const [gmailClientSecret, setGmailClientSecret] = useState('');
+  const [gmailEmail, setGmailEmail] = useState('');
   const [waStatus, setWaStatus] = useState<GenericRecord | null>(null);
   const [waQr, setWaQr] = useState<string>('');
   const [waPhone, setWaPhone] = useState('');
+  const [waPairingCode, setWaPairingCode] = useState('');
+  const [waTestTo, setWaTestTo] = useState('');
+  const [waTestMsg, setWaTestMsg] = useState('Decuise Pay WhatsApp observer test.');
 
   // Security tab
   const [bannedUsers, setBannedUsers] = useState<GenericRecord[]>([]);
@@ -115,7 +121,12 @@ export const DecuisePayHub: React.FC = () => {
           apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/status'),
         ]);
         if (obsRes.status === 'fulfilled') setObservers(obsRes.value.data ?? null);
-        if (gmRes.status === 'fulfilled') setGmailStatus(gmRes.value.data ?? null);
+        if (gmRes.status === 'fulfilled') {
+          const g = gmRes.value.data ?? null;
+          setGmailStatus(g);
+          if (g?.clientId) setGmailClientId(String(g.clientId));
+          if (g?.connectedEmail) setGmailEmail(String(g.connectedEmail));
+        }
         if (waRes.status === 'fulfilled') setWaStatus(waRes.value.data ?? null);
       } else if (target === 'security') {
         const [banRes, evRes] = await Promise.allSettled([
@@ -533,43 +544,126 @@ export const DecuisePayHub: React.FC = () => {
       {tab === 'observers' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg">
           <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-headline text-headline-sm text-brand-dark">Gmail &amp; SMS Observers</h2>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-headline-sm text-brand-dark">Gmail Observer</h2>
+                <p className="font-body text-body-xs text-muted-text">
+                  Connected: <strong>{String(gmailStatus?.connectedEmail || 'Not linked')}</strong>
+                </p>
+              </div>
               <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/gmail/test'); }, 'Gmail observer test triggered.')} className="px-3.5 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm">
                 Test Gmail
               </button>
             </div>
-            <pre className="p-3 rounded-DEFAULT bg-surface-subtle border border-brand-light text-xs overflow-x-auto max-h-60">
-              {JSON.stringify({ observers, gmail: gmailStatus }, null, 2)}
-            </pre>
-            <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/gmail/disconnect'); }, 'Gmail observer disconnected.')} className="self-start px-4 py-1.5 rounded-full bg-error/10 text-error font-label text-label-sm">
-              Disconnect Gmail
-            </button>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  await apiClient.post('/api/v1/admin/youpi/gmail/credentials', {
+                    clientId: gmailClientId.trim() || undefined,
+                    clientSecret: gmailClientSecret.trim() || undefined,
+                    connectedEmail: gmailEmail.trim() || null,
+                  });
+                  setGmailClientSecret('');
+                }, 'Gmail credentials updated.');
+              }}
+              className="flex flex-col gap-2"
+            >
+              <input placeholder="Google OAuth Client ID" value={gmailClientId} onChange={(e) => setGmailClientId(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
+              <input type="password" placeholder="Google OAuth Client Secret (leave blank to keep)" value={gmailClientSecret} onChange={(e) => setGmailClientSecret(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
+              <input placeholder="Gmail Address (e.g. you@gmail.com)" value={gmailEmail} onChange={(e) => setGmailEmail(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button type="submit" disabled={busy || !overview?.connected} className="px-4 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm disabled:opacity-50">
+                  Save Gmail Config
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !overview?.connected}
+                  onClick={() => void runAction(async () => {
+                    const r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/gmail/oauth/start');
+                    const url = String(r.data?.authUrl || '');
+                    if (!url) throw new Error('No OAuth URL returned. Save Client ID first.');
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }, 'Opened Google OAuth login in a new tab to link your new Gmail.')}
+                  className="px-4 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm hover:border-brand-dark disabled:opacity-50"
+                >
+                  Link / Switch Gmail (OAuth)
+                </button>
+                <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/gmail/disconnect'); setGmailEmail(''); }, 'Old Gmail account disconnected.')} className="px-4 py-1.5 rounded-full bg-error/10 text-error font-label text-label-sm disabled:opacity-50">
+                  Disconnect
+                </button>
+              </div>
+            </form>
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-text">Raw Gmail / SMS Observer Status</summary>
+              <pre className="mt-2 p-3 rounded-DEFAULT bg-surface-subtle border border-brand-light overflow-x-auto max-h-48">
+                {JSON.stringify({ observers, gmail: gmailStatus }, null, 2)}
+              </pre>
+            </details>
           </div>
 
           <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-            <h2 className="font-headline text-headline-sm text-brand-dark">WhatsApp Observer</h2>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">WhatsApp Observer</h2>
+              <p className="font-body text-body-xs text-muted-text">
+                To switch WhatsApp number: click <strong>Disconnect</strong>, then link your new number via Pairing Code or QR.
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { const r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/qr'); setWaQr(String(r.data?.qr || r.data?.qrCode || '')); }, 'WhatsApp QR fetched.')} className="px-3.5 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm">
+              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { const r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/qr'); setWaQr(String(r.data?.qr || r.data?.qrCode || '')); setWaPairingCode(''); }, 'WhatsApp QR fetched.')} className="px-3.5 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm disabled:opacity-50">
                 Load QR
               </button>
-              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/reconnect'); }, 'WhatsApp reconnect requested.')} className="px-3.5 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm">
+              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/reconnect'); }, 'WhatsApp reconnect requested.')} className="px-3.5 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm disabled:opacity-50">
                 Reconnect
               </button>
-              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/disconnect'); }, 'WhatsApp disconnected.')} className="px-3.5 py-1.5 rounded-full bg-error/10 text-error font-label text-label-sm">
+              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/disconnect'); setWaQr(''); setWaPairingCode(''); }, 'Old WhatsApp session wiped. Ready to link a new number.')} className="px-3.5 py-1.5 rounded-full bg-error/10 text-error font-label text-label-sm disabled:opacity-50">
                 Disconnect
               </button>
             </div>
             <div className="flex gap-2">
-              <input placeholder="Phone for pairing code" value={waPhone} onChange={(e) => setWaPhone(e.target.value)} className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm" />
-              <button type="button" disabled={busy || !waPhone.trim()} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/pairing-code', { phone: waPhone.trim() }); }, 'Pairing code requested.')} className="px-4 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm">
+              <input placeholder="New WhatsApp Number (e.g. 919876543210)" value={waPhone} onChange={(e) => setWaPhone(e.target.value)} className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
+              <button
+                type="button"
+                disabled={busy || !waPhone.trim() || !overview?.connected}
+                onClick={() => void runAction(async () => {
+                  const r = await apiClient.post<GenericRecord>('/api/v1/admin/youpi/whatsapp/pairing-code', { phoneNumber: waPhone.trim() });
+                  setWaPairingCode(String(r.data?.pairingCode || ''));
+                }, 'Pairing code generated! Enter it in WhatsApp > Linked Devices > Link with phone number.')}
+                className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm hover:border-brand-dark disabled:opacity-50"
+              >
                 Get Code
               </button>
             </div>
+            {waPairingCode && (
+              <div className="p-3 rounded-DEFAULT bg-orange-tint border border-brand-orange text-center">
+                <div className="font-label text-label-sm text-on-orange-tint">8-DIGIT PAIRING CODE</div>
+                <div className="font-mono text-headline-md font-bold text-brand-dark tracking-widest mt-1">{waPairingCode}</div>
+              </div>
+            )}
             {waQr && <img src={waQr.startsWith('data:') ? waQr : `data:image/png;base64,${waQr}`} alt="WhatsApp QR" className="w-48 h-48 border border-brand-light rounded-DEFAULT" />}
-            <pre className="p-3 rounded-DEFAULT bg-surface-subtle border border-brand-light text-xs overflow-x-auto max-h-40">
-              {JSON.stringify(waStatus, null, 2)}
-            </pre>
+            <div className="border-t border-brand-light pt-3 flex flex-col gap-2">
+              <div className="font-label text-label-sm text-muted-text uppercase">Send Test Message</div>
+              <div className="flex gap-2">
+                <input placeholder="Recipient (e.g. 919876543210)" value={waTestTo} onChange={(e) => setWaTestTo(e.target.value)} className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm" />
+                <button
+                  type="button"
+                  disabled={busy || !waTestTo.trim() || !overview?.connected}
+                  onClick={() => void runAction(async () => {
+                    await apiClient.post('/api/v1/admin/youpi/whatsapp/test-message', { to: waTestTo.trim(), message: waTestMsg });
+                  }, 'Test WhatsApp message sent.')}
+                  className="px-4 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm disabled:opacity-50"
+                >
+                  Send Test
+                </button>
+              </div>
+              <input placeholder="Message" value={waTestMsg} onChange={(e) => setWaTestMsg(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm" />
+            </div>
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-text">Raw WhatsApp Status</summary>
+              <pre className="mt-2 p-3 rounded-DEFAULT bg-surface-subtle border border-brand-light overflow-x-auto max-h-40">
+                {JSON.stringify(waStatus, null, 2)}
+              </pre>
+            </details>
           </div>
         </div>
       )}
