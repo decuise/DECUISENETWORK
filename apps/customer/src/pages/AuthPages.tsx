@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { isStrongPassword, isValidEmail } from '@decuise/validation';
 import { useAuth } from '../context/AuthContext';
-import { firebaseService } from '../lib/env';
+import { apiClient, firebaseService } from '../lib/env';
 
 const AuthCardShell: React.FC<{ title: string; subtitle: string; children: React.ReactNode }> = ({
   title,
@@ -25,17 +25,28 @@ const AuthCardShell: React.FC<{ title: string; subtitle: string; children: React
 );
 
 export const LoginPage: React.FC = () => {
-  const { login, loginWithGoogle } = useAuth();
+  const { user, login, loginWithGoogle, loginWithApple } = useAuth();
   const navigate = useNavigate();
+  const [mode, setMode] = useState<'main' | 'email'>('main');
+  const [otpEmail, setOtpEmail] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // If user returns from native Google/Apple redirect sign-in, proceed automatically
+  React.useEffect(() => {
+    if (user) {
+      navigate('/onboarding/name', { replace: true });
+    }
+  }, [user, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfo('');
     if (!isValidEmail(email)) return setError('Enter a valid email address.');
     setLoading(true);
     try {
@@ -50,10 +61,15 @@ export const LoginPage: React.FC = () => {
 
   const handleGoogle = async () => {
     setError('');
+    setInfo('');
     setLoading(true);
     try {
-      await loginWithGoogle();
-      navigate('/');
+      const done = await loginWithGoogle();
+      sessionStorage.removeItem('decuise_pending_email');
+      sessionStorage.removeItem('decuise_pending_password');
+      if (done) {
+        navigate('/onboarding/name');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google Sign-In failed');
     } finally {
@@ -61,83 +77,253 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handleApple = async () => {
+    setError('');
+    setInfo('');
+    setLoading(true);
+    try {
+      const done = await loginWithApple();
+      sessionStorage.removeItem('decuise_pending_email');
+      sessionStorage.removeItem('decuise_pending_password');
+      if (done) {
+        navigate('/onboarding/name');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Apple Sign-In failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleEmailOtpContinue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfo('');
+    const cleaned = otpEmail.trim().toLowerCase();
+    if (!isValidEmail(cleaned)) {
+      return setError('Please enter a valid email address.');
+    }
+    setLoading(true);
+    try {
+      // 1. Check whether account already exists (backend D1 first, then Firebase fallback)
+      let exists = false;
+      try {
+        const res = await apiClient.post<{ exists: boolean }>('/api/v1/auth/check-email', { email: cleaned });
+        exists = Boolean(res.data?.exists);
+      } catch {
+        exists = await firebaseService.checkEmailExists(cleaned);
+      }
+
+      if (exists) {
+        // Existing user -> ask for password to sign in
+        setEmail(cleaned);
+        setPassword('');
+        setInfo('Account found! Enter your password to continue.');
+        setMode('email');
+        return;
+      }
+
+      // 2. New user -> ALWAYS send Resend email OTP first, then verify OTP before setting password
+      sessionStorage.setItem('decuise_pending_email', cleaned);
+      try {
+        await apiClient.post('/api/v1/auth/send-email-otp', { email: cleaned });
+        navigate('/verify-email', { state: { email: cleaned } });
+      } catch (otpErr) {
+        const msg = otpErr instanceof Error ? otpErr.message : '';
+        if (msg.toLowerCase().includes('not found') || msg.includes('404')) {
+          setError('Email OTP service is not deployed on api.decuise.in yet. Please deploy backend/rust-api to enable Resend OTP emails.');
+        } else {
+          setError(msg || 'Unable to send OTP to this email. Please try again.');
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
-    <AuthCardShell title="Welcome back" subtitle="Sign in to reorder favorites and track live deliveries.">
-      <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-md">
-        <div>
-          <label htmlFor="cust-email" className="block font-label text-label-md text-brand-dark mb-1.5">Email address</label>
-          <input
-            id="cust-email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            required
-            className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md text-brand-dark focus:border-brand-dark focus:ring-0"
+    <div className="min-h-screen bg-surface-subtle md:flex md:items-center md:justify-center md:p-8 font-body antialiased">
+      <div className="min-h-screen md:min-h-0 md:w-full md:max-w-[920px] md:rounded-[28px] md:overflow-hidden md:shadow-xl md:border md:border-brand-light bg-brand-white flex flex-col md:grid md:grid-cols-2">
+        {/* Hero Illustration (top on mobile, left panel on laptop/desktop) */}
+        <div className="relative w-full h-[320px] sm:h-[360px] md:h-auto md:min-h-[540px] shrink-0 overflow-hidden bg-brand-white">
+          <img
+            src="/login-hero.jpg"
+            alt="DeCuise — Good Food. On Time."
+            className="w-full h-full object-cover object-center"
           />
         </div>
 
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="cust-password" className="font-label text-label-md text-brand-dark">Password</label>
-            <Link to="/forgot-password" className="font-label text-label-sm text-on-orange-tint hover:underline">
-              Forgot password?
-            </Link>
-          </div>
-          <div className="relative">
-            <input
-              id="cust-password"
-              type={showPwd ? 'text' : 'password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 pr-10 text-body-md text-brand-dark focus:border-brand-dark focus:ring-0"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPwd((v) => !v)}
-              aria-label="Toggle password visibility"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
-            >
-              <span className="material-symbols-outlined text-[20px]">{showPwd ? 'visibility_off' : 'visibility'}</span>
-            </button>
-          </div>
-        </div>
+        {/* Sign-in Panel (overlapping bottom sheet on mobile, right panel on laptop/desktop) */}
+        <main className="relative -mt-6 md:mt-0 flex-1 rounded-t-[28px] md:rounded-none bg-brand-white px-6 pt-6 pb-8 md:px-10 md:py-10 flex flex-col justify-center gap-5 shadow-[0_-4px_20px_rgba(36,35,31,0.06)] md:shadow-none">
+          <h1 className="font-display text-[26px] leading-[32px] font-bold text-brand-orange tracking-tight">
+            Welcome to Decuise
+          </h1>
 
-        {error && <p className="font-body text-body-sm text-error">{error}</p>}
+          {mode === 'main' ? (
+            <>
+              {/* Email Address OTP Form */}
+              <form onSubmit={handleEmailOtpContinue} className="flex flex-col gap-3">
+                <div>
+                  <label htmlFor="cust-otp-email" className="block font-label text-label-md text-brand-dark mb-1.5">
+                    Email Address
+                  </label>
+                  <div className="flex items-center rounded-xl bg-[#EFEFEF] border border-transparent focus-within:border-brand-orange px-3 py-2.5 transition-colors">
+                    <span className="material-symbols-outlined text-[18px] text-muted-text mr-2.5 shrink-0" aria-hidden="true">
+                      mail
+                    </span>
+                    <input
+                      id="cust-otp-email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      value={otpEmail}
+                      onChange={(e) => setOtpEmail(e.target.value)}
+                      placeholder="Enter your email address"
+                      required
+                      className="w-full bg-transparent border-0 p-0 text-body-md text-brand-dark placeholder:text-muted-text/70 focus:ring-0"
+                    />
+                  </div>
+                </div>
 
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full inline-flex items-center justify-center px-6 py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover transition-colors mt-1 disabled:opacity-50"
-        >
-          {loading ? 'Signing in...' : 'Sign in'}
-        </button>
-      </form>
+                {error && <p className="font-body text-body-sm text-error">{error}</p>}
+                {info && <p className="font-body text-body-sm text-brand-orange">{info}</p>}
 
-      <div className="relative flex items-center justify-center">
-        <span className="border-t border-brand-light w-full"></span>
-        <span className="bg-surface px-3 font-label text-label-sm text-muted-text shrink-0">or</span>
-        <span className="border-t border-brand-light w-full"></span>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 rounded-xl bg-[#EFEA5A] hover:bg-[#E5DF46] active:scale-[0.99] text-brand-dark font-label text-[16px] font-bold transition-all disabled:opacity-60"
+                >
+                  {loading ? 'Sending OTP...' : 'Continue'}
+                </button>
+              </form>
+
+              <div className="border-t border-brand-dark/15" />
+
+              {/* Social / Mail Buttons */}
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleApple()}
+                  className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-[#EFEFEF] hover:bg-[#E5E5E5] text-brand-dark font-label text-label-lg transition-colors disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z" />
+                  </svg>
+                  <span className="text-muted-text font-medium">{loading ? 'Connecting...' : 'Continue with Apple'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleGoogle()}
+                  className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-[#EFEFEF] hover:bg-[#E5E5E5] text-brand-dark font-label text-label-lg transition-colors disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+                  </svg>
+                  <span className="text-muted-text font-medium">{loading ? 'Connecting...' : 'Continue with Google'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setInfo('');
+                    setMode('email');
+                  }}
+                  className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-[#EFEFEF] hover:bg-[#E5E5E5] text-brand-dark font-label text-label-lg transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-brand-dark" aria-hidden="true">mail</span>
+                  <span className="text-muted-text font-medium">Continue with Mail</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setInfo('');
+                  setMode('main');
+                }}
+                className="inline-flex items-center gap-1 self-start font-label text-label-md text-muted-text hover:text-brand-dark"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+                <span>Back</span>
+              </button>
+
+              <div>
+                <label htmlFor="cust-email" className="block font-label text-label-md text-brand-dark mb-1.5">
+                  Email address
+                </label>
+                <input
+                  id="cust-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  required
+                  className="w-full rounded-xl bg-[#EFEFEF] border border-transparent focus:border-brand-orange px-3.5 py-2.5 text-body-md text-brand-dark focus:ring-0"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="cust-password" className="font-label text-label-md text-brand-dark">
+                    Password
+                  </label>
+                  <Link to="/forgot-password" className="font-label text-label-sm text-brand-orange hover:underline">
+                    Forgot password?
+                  </Link>
+                </div>
+                <div className="relative">
+                  <input
+                    id="cust-password"
+                    type={showPwd ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter password"
+                    required
+                    className="w-full rounded-xl bg-[#EFEFEF] border border-transparent focus:border-brand-orange px-3.5 py-2.5 pr-10 text-body-md text-brand-dark focus:ring-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPwd((v) => !v)}
+                    aria-label="Toggle password visibility"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                  >
+                    <span className="material-symbols-outlined text-[20px]">{showPwd ? 'visibility_off' : 'visibility'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {info && <p className="font-body text-body-sm text-brand-orange">{info}</p>}
+              {error && <p className="font-body text-body-sm text-error">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 rounded-xl bg-[#EFEA5A] hover:bg-[#E5DF46] text-brand-dark font-label text-[16px] font-bold transition-colors disabled:opacity-50 mt-1"
+              >
+                {loading ? 'Signing in...' : 'Sign in'}
+              </button>
+
+              <p className="font-body text-body-sm text-muted-text text-center pt-1">
+                New to decuIse?{' '}
+                <Link to="/register" className="font-label text-brand-orange hover:underline">
+                  Create an account
+                </Link>
+              </p>
+            </form>
+          )}
+        </main>
       </div>
-
-      <button
-        type="button"
-        disabled={loading}
-        onClick={() => void handleGoogle()}
-        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-brand-light font-label text-label-md text-brand-dark hover:bg-surface-subtle transition-colors disabled:opacity-50"
-      >
-        <span className="material-symbols-outlined text-[18px]">login</span>
-        <span>Continue with Google</span>
-      </button>
-
-      <p className="font-body text-body-sm text-muted-text text-center">
-        New to decuIse?{' '}
-        <Link to="/register" className="font-label text-on-orange-tint hover:underline">
-          Create an account
-        </Link>
-      </p>
-    </AuthCardShell>
+    </div>
   );
 };
 
@@ -160,6 +346,7 @@ export const RegisterPage: React.FC = () => {
     setLoading(true);
     try {
       await register(fullName, email, phone, password);
+      await apiClient.post('/api/v1/auth/send-email-otp', {}).catch(() => {});
       navigate('/verify-email');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -249,38 +436,204 @@ export const RegisterPage: React.FC = () => {
   );
 };
 
+function maskEmail(email: string): string {
+  const parts = email.split('@');
+  if (parts.length !== 2) return email;
+  const [name, domain] = parts;
+  if (name.length <= 2) return `${name[0] || ''}***@${domain}`;
+  return `${name.slice(0, 2)}***${name.slice(-1)}@${domain}`;
+}
+
 export const VerifyEmailPage: React.FC = () => {
-  const [sent, setSent] = useState(false);
+  const { user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = (location.state as { email?: string } | null) || null;
+  const activeEmail =
+    routeState?.email || user?.email || sessionStorage.getItem('decuise_pending_email') || '';
+  const OTP_LEN = 6;
+  const [digits, setDigits] = useState<string[]>(Array(OTP_LEN).fill(''));
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [cooldown, setCooldown] = useState(30);
+  const inputRefs = React.useRef<Array<HTMLInputElement | null>>([]);
+
+  React.useEffect(() => {
+    inputRefs.current[0]?.focus();
+  }, []);
+
+  React.useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  const code = digits.join('');
+  const isComplete = code.length === OTP_LEN;
+
+  const handleDigitChange = (idx: number, raw: string) => {
+    const cleaned = raw.replace(/\D/g, '');
+    if (!cleaned) {
+      setDigits((prev) => {
+        const next = [...prev];
+        next[idx] = '';
+        return next;
+      });
+      return;
+    }
+
+    // Handle pasting multiple digits
+    if (cleaned.length > 1) {
+      const next = [...digits];
+      for (let i = 0; i < cleaned.length && idx + i < OTP_LEN; i += 1) {
+        next[idx + i] = cleaned[i];
+      }
+      setDigits(next);
+      const focusIdx = Math.min(idx + cleaned.length, OTP_LEN - 1);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    setDigits((prev) => {
+      const next = [...prev];
+      next[idx] = cleaned;
+      return next;
+    });
+    if (idx < OTP_LEN - 1) {
+      inputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !digits[idx] && idx > 0) {
+      inputRefs.current[idx - 1]?.focus();
+    }
+  };
+
+  const handleVerify = async () => {
+    if (!isComplete || verifying) return;
+    setError('');
+    setNotice('');
+    setVerifying(true);
+    try {
+      await apiClient.post('/api/v1/auth/verify-email-otp', {
+        email: activeEmail || undefined,
+        code,
+      });
+      setNotice('Email verified successfully!');
+      setTimeout(() => navigate('/onboarding/set-password'), 450);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid or expired code.');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (cooldown > 0 || resending) return;
+    setError('');
+    setNotice('');
+    setResending(true);
+    try {
+      await apiClient.post('/api/v1/auth/send-email-otp', {
+        email: activeEmail || undefined,
+      });
+      setCooldown(30);
+      setNotice('A new code has been sent to your email.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to resend code right now.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const targetText = activeEmail ? maskEmail(activeEmail) : 'your email';
+  const formattedTimer = `0:${String(cooldown).padStart(2, '0')}`;
 
   return (
-    <AuthCardShell title="Verify your email" subtitle="Check your inbox for a verification link to activate full ordering.">
-      <div className="p-4 rounded-lg bg-orange-tint border border-brand-orange/30 flex items-start gap-3">
-        <span className="material-symbols-outlined text-brand-orange text-[22px]">mark_email_unread</span>
-        <p className="font-body text-body-sm text-on-orange-tint">
-          We sent a verification link to your email address. Click the link, then return here to start ordering.
-        </p>
-      </div>
-      <div className="flex flex-col sm:flex-row gap-gutter-sm">
-        <button
-          type="button"
-          onClick={async () => {
-            if (firebaseService.isConfigured) await firebaseService.resendVerification();
-            setSent(true);
-          }}
-          className="flex-1 px-4 py-2.5 rounded-full bg-surface border border-brand-light font-label text-label-md text-brand-dark hover:bg-surface-subtle transition-colors"
-        >
-          {sent ? 'Verification Sent' : 'Resend Email'}
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          className="flex-1 px-4 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors"
-        >
-          Continue to Home
-        </button>
-      </div>
-    </AuthCardShell>
+    <div className="min-h-screen bg-surface-subtle md:flex md:items-center md:justify-center md:p-6 font-body antialiased">
+      <main className="min-h-screen md:min-h-[620px] md:w-full md:max-w-[430px] md:rounded-[28px] md:border md:border-brand-light md:shadow-xl bg-brand-white px-6 pt-10 pb-8 flex flex-col justify-between">
+        {/* Top OTP Section */}
+        <div className="flex flex-col gap-5">
+          <h1 className="font-display text-[22px] leading-[30px] font-bold text-brand-dark tracking-tight">
+            Enter 6-digit code sent via Email {targetText}
+          </h1>
+
+          {/* Individual OTP Digit Boxes */}
+          <div className="grid grid-cols-6 gap-2.5 max-w-[340px]">
+            {digits.map((digit, idx) => (
+              <input
+                key={idx}
+                ref={(el) => {
+                  inputRefs.current[idx] = el;
+                }}
+                type="text"
+                inputMode="numeric"
+                autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                maxLength={OTP_LEN}
+                value={digit}
+                onChange={(e) => handleDigitChange(idx, e.target.value)}
+                onKeyDown={(e) => handleKeyDown(idx, e)}
+                aria-label={`OTP digit ${idx + 1}`}
+                className="w-full aspect-square text-center font-display text-[22px] font-semibold text-brand-dark rounded-xl bg-[#EAEAEA] border-2 border-transparent focus:border-brand-orange focus:bg-brand-white focus:ring-0 transition-colors p-0"
+              />
+            ))}
+          </div>
+
+          {/* Resend Pill */}
+          <div className="self-start">
+            <button
+              type="button"
+              disabled={cooldown > 0 || resending}
+              onClick={() => void handleResend()}
+              className={`px-3.5 py-1.5 rounded-md font-label text-label-sm transition-colors ${
+                cooldown > 0 || resending
+                  ? 'bg-[#E5E5E5] text-muted-text cursor-not-allowed'
+                  : 'bg-[#E5E5E5] hover:bg-[#DADADA] text-brand-dark cursor-pointer'
+              }`}
+            >
+              {resending
+                ? 'Sending code...'
+                : cooldown > 0
+                  ? `Resend code via Email in (${formattedTimer})`
+                  : 'Resend code via Email'}
+            </button>
+          </div>
+
+          {error && <p className="font-body text-body-sm text-error">{error}</p>}
+          {notice && <p className="font-body text-body-sm text-success">{notice}</p>}
+        </div>
+
+        {/* Bottom Navigation Bar (Back Arrow + Next Button) */}
+        <div className="flex items-center justify-between pt-6">
+          <button
+            type="button"
+            onClick={() => navigate(-1)}
+            aria-label="Go back"
+            className="inline-flex items-center justify-center w-10 h-10 -ml-2 rounded-full text-muted-text hover:text-brand-dark hover:bg-surface-subtle transition-colors"
+          >
+            <span className="material-symbols-outlined text-[24px]">chevron_left</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!isComplete || verifying}
+            onClick={() => void handleVerify()}
+            className={`px-8 py-2.5 rounded-lg font-label text-label-lg transition-colors ${
+              isComplete && !verifying
+                ? 'bg-[#EFEA5A] hover:bg-[#E5DF46] text-brand-dark font-bold cursor-pointer'
+                : 'bg-[#EAEAEA] text-muted-text cursor-not-allowed'
+            }`}
+          >
+            {verifying ? 'Verifying...' : 'Next'}
+          </button>
+        </div>
+      </main>
+    </div>
   );
 };
 

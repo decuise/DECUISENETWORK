@@ -8,3 +8,83 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Handwriting / typewriter reveal animation for Decuise brand mark */
+@keyframes decuise-draw-stroke {
+  0% {
+    stroke-dashoffset: 620;
+    fill-opacity: 0;
+  }
+  70% {
+    stroke-dashoffset: 0;
+    fill-opacity: 0.15;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    fill-opacity: 1;
+  }
+}
+
+@keyframes decuise-write-reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0% 0 0);
+  }
+}
+
+@keyframes decuise-caret-blink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes decuise-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes decuise-swoosh {
+  from {
+    stroke-dashoffset: 180;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.decuise-write-text {
+  animation: decuise-write-reveal 1.5s steps(24, end) forwards;
+}
+
+.decuise-swoosh-path {
+  stroke-dasharray: 180;
+  stroke-dashoffset: 180;
+  animation: decuise-swoosh 0.7s ease-out 1.15s forwards;
+}
+
+.decuise-stroke-text {
+  stroke-dasharray: 620;
+  stroke-dashoffset: 620;
+  animation: decuise-draw-stroke 1.7s cubic-bezier(0.35, 0.05, 0.25, 1) forwards;
+}
+
+.decuise-fade-up {
+  opacity: 0;
+  animation: decuise-fade-up 0.55s ease-out 1.35s forwards;
+}
+
+.decuise-fade-up-late {
+  opacity: 0;
+  animation: decuise-fade-up 0.55s ease-out 1.7s forwards;
+}

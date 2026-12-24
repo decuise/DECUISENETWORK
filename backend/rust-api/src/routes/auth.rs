@@ -173,3 +173,275 @@ pub async fn update_profile(mut req: Request, env: &Env) -> Result<Response> {
         200,
     )
 }
+
+#[derive(Deserialize)]
+pub struct CheckEmailReq {
+    pub email: String,
+}
+
+/// Public check whether an email already exists in decuIse users table.
+pub async fn check_email_exists(mut req: Request, env: &Env) -> Result<Response> {
+    let body: CheckEmailReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Email is required"),
+    };
+    let email = body.email.trim().to_lowercase();
+    if !is_valid_email_format(&email) {
+        return json_err(400, "VALIDATION_ERROR", "Please enter a valid email address.");
+    }
+    let db = get_d1(env)?;
+    let row = db
+        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+        .bind(&[email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    json_ok(serde_json::json!({ "exists": row.is_some(), "email": email }), 200)
+}
+
+#[derive(Deserialize)]
+pub struct SendEmailOtpReq {
+    pub email: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct VerifyEmailOtpReq {
+    pub email: Option<String>,
+    pub code: String,
+}
+
+fn is_valid_email_format(email: &str) -> bool {
+    let e = email.trim();
+    if e.len() < 5 || e.len() > 254 || e.contains(' ') {
+        return false;
+    }
+    let Some((local, domain)) = e.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+}
+
+fn hash_otp(code: &str, scope_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{}:{}", scope_key.trim().to_lowercase(), code.trim()).as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn generate_six_digit_otp() -> String {
+    let bytes = *uuid::Uuid::new_v4().as_bytes();
+    let num = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 1_000_000;
+    format!("{num:06}")
+}
+
+/// Sends a 6-digit email verification OTP via Resend.
+/// Supports both authenticated users and pre-signup email entry from the login screen.
+pub async fn send_email_otp(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_user = authenticate_request(&req, env).await.ok();
+    let body_email = req
+        .json::<SendEmailOtpReq>()
+        .await
+        .ok()
+        .and_then(|b| b.email)
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty());
+
+    let (email, scope_user_id, recipient_name) = if let Some(ref u) = auth_user {
+        if u.email_verified && body_email.is_none() {
+            return json_ok(serde_json::json!({ "sent": false, "already_verified": true }), 200);
+        }
+        (u.email.trim().to_lowercase(), u.id.clone(), u.full_name.clone())
+    } else if let Some(e) = body_email {
+        if !is_valid_email_format(&e) {
+            return json_err(400, "VALIDATION_ERROR", "Please enter a valid email address.");
+        }
+        (e.clone(), format!("email:{e}"), "there".to_string())
+    } else {
+        return json_err(400, "VALIDATION_ERROR", "Email address is required.");
+    };
+
+    let api_key = match env.secret("RESEND_API_KEY").or_else(|_| env.var("RESEND_API_KEY")) {
+        Ok(v) if !v.to_string().trim().is_empty() => v.to_string(),
+        _ => return json_err(500, "SERVER_CONFIG_ERROR", "RESEND_API_KEY is not configured"),
+    };
+    let from_email = env
+        .var("RESEND_FROM_EMAIL")
+        .map(|v| v.to_string())
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "decuIse <no-reply@decuise.in>".to_string());
+
+    let db = get_d1(env)?;
+
+    // Rate-limit: at most 1 OTP every 30 seconds per email
+    let recent = db
+        .prepare("SELECT created_at FROM email_otps WHERE LOWER(email) = ?1 ORDER BY created_at DESC LIMIT 1")
+        .bind(&[email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    if let Some(row) = recent {
+        let last_ts = val_str(row.get("created_at"));
+        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&last_ts) {
+            let elapsed = (chrono::Utc::now() - parsed.with_timezone(&chrono::Utc)).num_seconds();
+            if elapsed < 30 {
+                return json_err(429, "RATE_LIMITED", "Please wait 30 seconds before requesting another OTP.");
+            }
+        }
+    }
+
+    let code = generate_six_digit_otp();
+    let otp_hash = hash_otp(&code, &email);
+    let otp_id = new_id("otp");
+    let now = now_utc();
+    let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(10))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    db.prepare(
+        "INSERT INTO email_otps (id, user_id, email, otp_hash, attempts, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+    )
+    .bind(&[
+        otp_id.into(),
+        scope_user_id.into(),
+        email.clone().into(),
+        otp_hash.into(),
+        expires_at.into(),
+        now.into(),
+    ])?
+    .run()
+    .await?;
+
+    let text_body = format!(
+        "Hi {recipient_name},\n\nYour decuIse verification code is: {code}\n\nThis code expires in 10 minutes. If you didn't request this email, you can safely ignore it.\n\n— decuIse Team"
+    );
+
+    let html_body = format!(
+        "<div style=\"font-family:'Helvetica Neue',Arial,sans-serif;max-width:480px;margin:0 auto;padding:28px 24px;background:#ffffff;border:1px solid #E8E6E1;border-radius:16px;\">\
+          <div style=\"margin-bottom:16px;\">\
+            <span style=\"font-size:22px;font-weight:700;color:#D95326;letter-spacing:-0.5px;\">decuIse</span>\
+          </div>\
+          <h2 style=\"color:#24231F;font-size:20px;margin:0 0 10px;\">Verify your email address</h2>\
+          <p style=\"color:#6E6B5E;font-size:14px;line-height:1.5;margin:0 0 20px;\">Hi {recipient_name}, enter the 6-digit code below in the decuIse app to continue:</p>\
+          <div style=\"font-family:'Courier New',monospace;font-size:34px;font-weight:700;letter-spacing:10px;padding:18px 12px;text-align:center;background:#F4F2EE;border-radius:12px;color:#24231F;margin:0 0 20px;\">{code}</div>\
+          <p style=\"color:#6E6B5E;font-size:12px;line-height:1.5;margin:0;\">This code expires in <strong>10 minutes</strong>. Do not share this code with anyone.</p>\
+        </div>"
+    );
+
+    let payload = serde_json::json!({
+        "from": from_email,
+        "to": [email],
+        "subject": format!("{code} is your decuIse verification code"),
+        "text": text_body,
+        "html": html_body
+    });
+
+    let headers = Headers::new();
+    let _ = headers.set("Authorization", &format!("Bearer {api_key}"));
+    let _ = headers.set("Content-Type", "application/json");
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post);
+    init.with_headers(headers);
+    init.with_body(Some(payload.to_string().into()));
+
+    let resend_req = Request::new_with_init("https://api.resend.com/emails", &init)?;
+    let mut resend_resp = Fetch::Request(resend_req).send().await?;
+    if resend_resp.status_code() >= 400 {
+        let err_text = resend_resp.text().await.unwrap_or_default();
+        console_error!("Resend send failed ({}): {}", resend_resp.status_code(), err_text);
+        return json_err(502, "EMAIL_SEND_FAILED", "Failed to send verification email. Please verify sender domain in Resend.");
+    }
+
+    json_ok(serde_json::json!({ "sent": true, "email": email, "expires_in_seconds": 600 }), 200)
+}
+
+/// Verifies a 6-digit email OTP. Marks users.email_verified = 1 if an account exists for that email.
+pub async fn verify_email_otp(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_user = authenticate_request(&req, env).await.ok();
+    let body: VerifyEmailOtpReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "OTP code is required"),
+    };
+
+    let code = body.code.trim();
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return json_err(400, "VALIDATION_ERROR", "Enter a valid 6-digit verification code");
+    }
+
+    let email = if let Some(ref u) = auth_user {
+        body.email
+            .as_deref()
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| u.email.trim().to_lowercase())
+    } else if let Some(e) = body.email.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+        if !is_valid_email_format(&e) {
+            return json_err(400, "VALIDATION_ERROR", "Please enter a valid email address.");
+        }
+        e
+    } else {
+        return json_err(400, "VALIDATION_ERROR", "Email address is required.");
+    };
+
+    let db = get_d1(env)?;
+    let row = db
+        .prepare(
+            "SELECT id, otp_hash, attempts, expires_at
+             FROM email_otps
+             WHERE LOWER(email) = ?1 AND consumed_at IS NULL
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&[email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    let Some(otp_row) = row else {
+        return json_err(400, "OTP_NOT_FOUND", "No active verification code found. Please request a new code.");
+    };
+
+    let otp_id = val_str(otp_row.get("id"));
+    let attempts = crate::utils::val_i64(otp_row.get("attempts"));
+    let expires_at = val_str(otp_row.get("expires_at"));
+
+    if attempts >= 5 {
+        return json_err(429, "TOO_MANY_ATTEMPTS", "Too many invalid attempts. Please request a new code.");
+    }
+
+    if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(&expires_at) {
+        if chrono::Utc::now() > exp.with_timezone(&chrono::Utc) {
+            return json_err(400, "OTP_EXPIRED", "Verification code has expired. Please request a new one.");
+        }
+    }
+
+    let expected_hash = val_str(otp_row.get("otp_hash"));
+    let provided_hash = hash_otp(code, &email);
+    if expected_hash != provided_hash {
+        db.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?1")
+            .bind(&[otp_id.into()])?
+            .run()
+            .await?;
+        return json_err(400, "INVALID_OTP", "Incorrect verification code. Please try again.");
+    }
+
+    let now = now_utc();
+    db.prepare("UPDATE email_otps SET consumed_at = ?1 WHERE id = ?2")
+        .bind(&[now.clone().into(), otp_id.into()])?
+        .run()
+        .await?;
+
+    let existing_user = db
+        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+        .bind(&[email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    let is_new_user = existing_user.is_none();
+    if let Some(u) = existing_user {
+        let uid = val_str(u.get("id"));
+        db.prepare("UPDATE users SET email_verified = 1, updated_at = ?1 WHERE id = ?2")
+            .bind(&[now.into(), uid.into()])?
+            .run()
+            .await?;
+    }
+
+    json_ok(serde_json::json!({ "verified": true, "email": email, "is_new_user": is_new_user }), 200)
+}

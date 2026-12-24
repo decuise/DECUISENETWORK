@@ -5,7 +5,11 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  fetchSignInMethodsForEmail,
   GoogleAuthProvider,
+  OAuthProvider,
   sendPasswordResetEmail,
   sendEmailVerification,
   confirmPasswordReset,
@@ -72,10 +76,51 @@ export class DecuiseFirebaseService {
     return cred;
   }
 
+  private isNativeCapacitor(): boolean {
+    if (typeof window === 'undefined') return false;
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return Boolean(cap?.isNativePlatform?.());
+  }
+
+  public async getRedirectLoginResult() {
+    if (!this.auth) return null;
+    try {
+      return await getRedirectResult(this.auth);
+    } catch {
+      return null;
+    }
+  }
+
+  public async checkEmailExists(email: string): Promise<boolean> {
+    if (!this.auth) return false;
+    try {
+      const methods = await fetchSignInMethodsForEmail(this.auth, email.trim().toLowerCase());
+      return methods.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   public async loginWithGoogle() {
     if (!this.auth) throw new Error('Firebase Auth is not configured.');
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
+    if (this.isNativeCapacitor()) {
+      await signInWithRedirect(this.auth, provider);
+      return null;
+    }
+    return signInWithPopup(this.auth, provider);
+  }
+
+  public async loginWithApple() {
+    if (!this.auth) throw new Error('Firebase Auth is not configured.');
+    const provider = new OAuthProvider('apple.com');
+    provider.addScope('email');
+    provider.addScope('name');
+    if (this.isNativeCapacitor()) {
+      await signInWithRedirect(this.auth, provider);
+      return null;
+    }
     return signInWithPopup(this.auth, provider);
   }
 

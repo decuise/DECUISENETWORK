@@ -25,6 +25,9 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         // Auth & Profile
         .get_async("/api/v1/auth/me", |req, ctx| async move { routes::auth::get_me(req, &ctx.env).await })
         .post_async("/api/v1/auth/register-customer", |req, ctx| async move { routes::auth::register_customer(req, &ctx.env).await })
+        .post_async("/api/v1/auth/check-email", |req, ctx| async move { routes::auth::check_email_exists(req, &ctx.env).await })
+        .post_async("/api/v1/auth/send-email-otp", |req, ctx| async move { routes::auth::send_email_otp(req, &ctx.env).await })
+        .post_async("/api/v1/auth/verify-email-otp", |req, ctx| async move { routes::auth::verify_email_otp(req, &ctx.env).await })
         .post_async("/api/v1/auth/partner-login-code", |req, ctx| async move { routes::restaurants::partner_login_with_code(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-register", |req, ctx| async move { routes::riders::rider_register_self(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-login-code", |req, ctx| async move { routes::riders::rider_login_with_code(req, &ctx.env).await })

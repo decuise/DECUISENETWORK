@@ -6,6 +6,10 @@ const config: CapacitorConfig = {
     appName: 'Decuise',
     webDir: 'dist',
     backgroundColor: '#ffffff',
+    server: {
+        hostname: 'decuise.in',
+        androidScheme: 'https',
+    },
     android: {
         allowMixedContent: false,
     },

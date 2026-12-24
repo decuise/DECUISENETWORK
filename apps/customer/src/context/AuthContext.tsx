@@ -7,7 +7,8 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<boolean>;
+  loginWithApple: () => Promise<boolean>;
   register: (fullName: string, email: string, phone: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -49,6 +50,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (firebaseService.isConfigured) {
+      // Complete any pending native redirect sign-in (Google / Apple on Android APK)
+      void firebaseService.getRedirectLoginResult().then(async (cred) => {
+        if (cred?.user) {
+          await syncUserWithBackend(
+            cred.user.displayName || undefined,
+            cred.user.email || undefined
+          );
+        }
+      });
       return firebaseService.onAuthChange(async (fbUser) => {
         if (fbUser) {
           const pending = pendingProfileRef.current;
@@ -79,15 +89,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (): Promise<boolean> => {
     if (!firebaseService.isConfigured) {
       throw new Error('Firebase Auth is not configured.');
     }
     const cred = await firebaseService.loginWithGoogle();
+    if (!cred) return false; // Redirect flow started on native Android
     await syncUserWithBackend(
       cred.user.displayName || undefined,
       cred.user.email || undefined
     );
+    return true;
+  };
+
+  const loginWithApple = async (): Promise<boolean> => {
+    if (!firebaseService.isConfigured) {
+      throw new Error('Firebase Auth is not configured.');
+    }
+    const cred = await firebaseService.loginWithApple();
+    if (!cred) return false; // Redirect flow started on native Android
+    await syncUserWithBackend(
+      cred.user.displayName || undefined,
+      cred.user.email || undefined
+    );
+    return true;
   };
 
   const register = async (fullName: string, email: string, phone: string, password: string) => {
@@ -108,7 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, loginWithGoogle, register, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, login, loginWithGoogle, loginWithApple, register, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

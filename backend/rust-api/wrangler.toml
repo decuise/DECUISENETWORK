@@ -31,4 +31,5 @@ new_sqlite_classes = ["RealtimeHub"]
 ENVIRONMENT = "production"
 FIREBASE_PROJECT_ID = "decuise-food-2026"
 PAYMENT_GATEWAY_MODE = "production"
+RESEND_FROM_EMAIL = "decuIse <no-reply@decuise.in>"
 CORS_ALLOWED_ORIGINS = "https://decuise.in,https://www.decuise.in,https://admin.decuise.in,https://partner.decuise.in,https://rider.decuise.in"
