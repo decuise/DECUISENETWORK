@@ -94,8 +94,15 @@ export const HomeDiscoveryPage: React.FC = () => {
     void load(qParam, openOnly);
   }, [params, openOnly]);
 
+  const isSearching = Boolean(query.trim());
+
   const filteredRestaurants = useMemo(() => {
     let list = [...restaurants];
+    // On default home browsing (no search), show only online kitchens.
+    // When the user searches, show both online and offline kitchens (labeled Offline).
+    if (!isSearching) {
+      list = list.filter((r) => r.is_open);
+    }
     if (activePill?.cuisine) {
       const terms = activePill.match ?? [activePill.cuisine.toLowerCase()];
       list = list.filter((r) => {
@@ -108,7 +115,7 @@ export const HomeDiscoveryPage: React.FC = () => {
     if (sortBy === 'rating') list.sort((a, b) => b.rating_avg - a.rating_avg);
     else if (sortBy === 'eta') list.sort((a, b) => a.estimated_prep_minutes - b.estimated_prep_minutes);
     return list;
-  }, [restaurants, activePill, menuSearchMap, rating4Plus, fastOnly, sortBy]);
+  }, [restaurants, isSearching, activePill, menuSearchMap, rating4Plus, fastOnly, sortBy]);
 
   const hasActiveFilters = Boolean(cuisine || openOnly || fastOnly || rating4Plus || sortBy !== 'default');
 
@@ -376,7 +383,7 @@ export const HomeDiscoveryPage: React.FC = () => {
                   className="cursor-pointer group bg-surface border border-brand-light rounded-2xl overflow-hidden hover:shadow-md hover:border-brand-dark transition-all duration-150 flex flex-col"
                 >
                   {/* 16:10 Cover Image + Bottom Scrim & Offer/Status Badge */}
-                  <div className="relative aspect-[16/10] bg-surface-subtle overflow-hidden">
+                  <div className={`relative aspect-[16/10] bg-surface-subtle overflow-hidden ${!r.is_open ? 'grayscale opacity-75' : ''}`}>
                     {cover ? (
                       <img
                         src={cover}
@@ -395,10 +402,10 @@ export const HomeDiscoveryPage: React.FC = () => {
                       </span>
                       <span
                         className={`px-2.5 py-0.5 rounded-full font-label text-label-sm ${
-                          r.is_open ? 'bg-brand-purple text-brand-white' : 'bg-brand-dark text-brand-light'
+                          r.is_open ? 'bg-brand-purple text-brand-white' : 'bg-error text-on-error'
                         }`}
                       >
-                        {r.is_open ? 'OPEN' : 'CLOSED'}
+                        {r.is_open ? 'ONLINE' : 'OFFLINE'}
                       </span>
                     </div>
                   </div>

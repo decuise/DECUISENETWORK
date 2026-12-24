@@ -5,6 +5,7 @@ import { RealtimeClient } from '@decuise/api-client';
 import { formatMoney } from '@decuise/validation';
 import { apiClient, ENV, getAuthToken } from '../lib/env';
 import { useCart } from '../context/CartContext';
+import { DeliveryTrackingMap } from '../components/OsmMap';
 
 const LIFECYCLE: { status: OrderStatus; label: string; icon: string }[] = [
   { status: 'PENDING', label: 'Placed', icon: 'receipt_long' },
@@ -91,6 +92,7 @@ export const OrderTrackingPage: React.FC = () => {
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [msg, setMsg] = useState('');
+  const [riderCoords, setRiderCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   const fetchOrder = async () => {
     if (!id) return;
@@ -109,7 +111,16 @@ export const OrderTrackingPage: React.FC = () => {
       wsBaseUrl: ENV.wsBaseUrl,
       channel: `order:${id}`,
       getToken: getAuthToken,
-      onEvent: () => void fetchOrder(),
+      onEvent: (event) => {
+        if (event.type === 'DELIVERY_LOCATION_UPDATED' && event.payload) {
+          const lat = Number((event.payload as { latitude?: number }).latitude);
+          const lng = Number((event.payload as { longitude?: number }).longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            setRiderCoords({ lat, lng });
+          }
+        }
+        void fetchOrder();
+      },
       onPollFallback: fetchOrder,
       pollIntervalMs: 7000,
     });
@@ -215,6 +226,19 @@ export const OrderTrackingPage: React.FC = () => {
               <div className="font-label text-label-md text-brand-dark">Rider: {order.rider_name}</div>
               <div className="font-body text-body-sm text-muted-text">{order.rider_phone || 'Assigned to your delivery'}</div>
             </div>
+          </div>
+        )}
+
+        {order.status !== 'CANCELLED' && (
+          <div className="flex flex-col gap-1.5">
+            <DeliveryTrackingMap
+              riderLat={riderCoords?.lat}
+              riderLng={riderCoords?.lng}
+              restaurantName={order.restaurant_name || 'Restaurant'}
+            />
+            <span className="font-body text-[11px] text-muted-text">
+              Map powered by OpenStreetMap (free, live updates when rider shares location).
+            </span>
           </div>
         )}
       </div>

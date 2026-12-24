@@ -185,6 +185,9 @@ export const PartnerDashboardPage: React.FC = () => {
   const [data, setData] = useState<{ restaurant: Restaurant; stats: Record<string, number>; charts?: PartnerDashboardCharts } | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [togglingKitchen, setTogglingKitchen] = useState(false);
+  const [orderTab, setOrderTab] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY' | 'COMPLETED'>('ALL');
+  const [orderSearch, setOrderSearch] = useState('');
 
   const load = async () => {
     try {
@@ -218,6 +221,18 @@ export const PartnerDashboardPage: React.FC = () => {
   if (loading) return <div className="p-8 text-muted-text">Loading partner overview...</div>;
   if (!data) return <div className="p-8 text-muted-text">Unable to load restaurant dashboard.</div>;
 
+  const isKitchenOnline = Boolean(data.restaurant.is_open);
+
+  const handleToggleKitchenStatus = async () => {
+    setTogglingKitchen(true);
+    try {
+      await apiClient.put('/api/v1/partner/profile', { is_open: !isKitchenOnline });
+      await load();
+    } finally {
+      setTogglingKitchen(false);
+    }
+  };
+
   const statusRows = data.charts?.orders_by_status ?? [];
   const maxStatusCount = Math.max(1, ...statusRows.map((s) => Number(s.count)));
 
@@ -239,30 +254,349 @@ export const PartnerDashboardPage: React.FC = () => {
   const dailyRows = data.charts?.daily_orders ?? [];
   const maxDailyOrders = Math.max(1, ...dailyRows.map((d) => Number(d.orders)));
 
+  const newOrdersList = orders.filter((o) => o.status === 'PENDING' || o.status === 'CONFIRMED');
+  const preparingList = orders.filter((o) => o.status === 'PREPARING');
+  const readyList = orders.filter((o) => o.status === 'READY_FOR_PICKUP');
+  const completedList = orders.filter((o) => o.status === 'DELIVERED' || o.status === 'CANCELLED');
+  const activeTotal = Math.max(1, preparingList.length + readyList.length + newOrdersList.length);
+  const onTrackPct =
+    orders.length === 0
+      ? 100
+      : Math.min(100, Math.round(((readyList.length + completedList.filter((o) => o.status === 'DELIVERED').length) / Math.max(1, orders.length)) * 100) || Math.round((readyList.length / activeTotal) * 100));
+
+  const tabFilteredOrders = orders.filter((o) => {
+    if (orderTab === 'NEW' && o.status !== 'PENDING' && o.status !== 'CONFIRMED') return false;
+    if (orderTab === 'PREPARING' && o.status !== 'PREPARING') return false;
+    if (orderTab === 'READY' && o.status !== 'READY_FOR_PICKUP') return false;
+    if (orderTab === 'COMPLETED' && o.status !== 'DELIVERED' && o.status !== 'CANCELLED') return false;
+    if (orderSearch.trim()) {
+      const q = orderSearch.trim().toLowerCase();
+      return (
+        o.order_number.toLowerCase().includes(q) ||
+        (o.customer_name || '').toLowerCase().includes(q) ||
+        o.status.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const statusPillClass = (st: string) => {
+    if (st === 'READY_FOR_PICKUP') return 'bg-success/15 text-success';
+    if (st === 'PREPARING' || st === 'PENDING' || st === 'CONFIRMED') return 'bg-orange-tint text-brand-orange';
+    if (st === 'DELIVERED') return 'bg-purple-tint text-on-purple-tint';
+    if (st === 'CANCELLED') return 'bg-surface-subtle text-muted-text';
+    return 'bg-orange-tint text-on-orange-tint';
+  };
+
   return (
-    <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md">
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-md">
-          <div className="font-label text-label-sm text-muted-text uppercase">New Orders</div>
-          <div className="font-display text-headline-lg text-brand-orange mt-1 tabular-nums">{data.stats.new_orders ?? 0}</div>
+    <div className="flex flex-col gap-5">
+      {/* Kitchen Online / Offline Banner Card */}
+      <div
+        className={`relative overflow-hidden rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm transition-colors ${
+          isKitchenOnline
+            ? 'bg-gradient-to-r from-[#F2FAF4] via-brand-white to-[#FFF3EC] border-success/25'
+            : 'bg-gradient-to-r from-[#FDF2F2] via-brand-white to-surface-subtle border-error/25'
+        }`}
+      >
+        <div className="relative z-10 flex items-start sm:items-center gap-3.5">
+          <span className="relative flex h-4 w-4 mt-1 sm:mt-0 shrink-0">
+            {isKitchenOnline && (
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-success opacity-50" />
+            )}
+            <span
+              className={`relative inline-flex rounded-full h-4 w-4 border-2 border-white shadow-sm ${
+                isKitchenOnline ? 'bg-success' : 'bg-error'
+              }`}
+            />
+          </span>
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-display text-[19px] font-bold text-brand-dark tracking-tight">
+                {data.restaurant.name}
+              </h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-label text-[11px] font-bold uppercase tracking-wide ${
+                  isKitchenOnline
+                    ? 'bg-success/15 text-success'
+                    : 'bg-error/15 text-error'
+                }`}
+              >
+                {isKitchenOnline ? 'Online' : 'Offline'}
+              </span>
+            </div>
+            <p className="font-body text-body-sm text-muted-text mt-0.5">
+              {isKitchenOnline
+                ? 'Your restaurant is live and accepting orders.'
+                : 'Hidden from home feed. Shows as Offline when customers search.'}
+            </p>
+          </div>
         </div>
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-md">
-          <div className="font-label text-label-sm text-muted-text uppercase">Active Kitchen</div>
-          <div className="font-display text-headline-lg text-brand-dark mt-1 tabular-nums">{data.stats.active_orders ?? 0}</div>
-        </div>
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-md">
-          <div className="font-label text-label-sm text-muted-text uppercase">Completed</div>
-          <div className="font-display text-headline-lg text-success mt-1 tabular-nums">{data.stats.completed_orders ?? 0}</div>
-        </div>
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-md">
-          <div className="font-label text-label-sm text-muted-text uppercase">Gross Sales</div>
-          <div className="font-display text-headline-lg text-brand-dark mt-1 tabular-nums">{formatMoney(data.stats.gross_sales_minor ?? 0)}</div>
+
+        <button
+          type="button"
+          disabled={togglingKitchen}
+          onClick={() => void handleToggleKitchenStatus()}
+          className={`relative z-10 self-start sm:self-center inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full font-label text-label-md font-semibold shadow-sm transition-all shrink-0 disabled:opacity-60 ${
+            isKitchenOnline
+              ? 'bg-brand-orange hover:bg-orange-hover text-on-brand-orange'
+              : 'bg-success hover:opacity-95 text-on-success'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+            {isKitchenOnline ? 'pause_circle' : 'play_circle'}
+          </span>
+          <span>
+            {togglingKitchen
+              ? 'Updating...'
+              : isKitchenOnline
+                ? 'Go Offline'
+                : 'Go Online'}
+          </span>
+        </button>
+      </div>
+
+      {/* 4 Icon-in-Circle KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => setOrderTab('NEW')}
+          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3.5"
+        >
+          <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[24px]">shopping_bag</span>
+          </span>
+          <div className="min-w-0">
+            <div className="font-label text-label-sm text-muted-text">New Orders</div>
+            <div className="font-display text-[26px] leading-tight font-bold text-brand-orange tabular-nums">
+              {data.stats.new_orders ?? newOrdersList.length}
+            </div>
+            <div className="font-body text-[11px] text-muted-text">Requires action &rsaquo;</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setOrderTab('PREPARING')}
+          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3.5"
+        >
+          <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[24px]">skillet</span>
+          </span>
+          <div className="min-w-0">
+            <div className="font-label text-label-sm text-muted-text">Preparing</div>
+            <div className="font-display text-[26px] leading-tight font-bold text-brand-dark tabular-nums">
+              {preparingList.length}
+            </div>
+            <div className="font-body text-[11px] text-muted-text">In kitchen &rsaquo;</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setOrderTab('READY')}
+          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-success/40 transition-colors flex items-center gap-3.5"
+        >
+          <span className="w-12 h-12 rounded-2xl bg-success/10 text-success inline-flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[24px]">check_circle</span>
+          </span>
+          <div className="min-w-0">
+            <div className="font-label text-label-sm text-muted-text">Ready for Pickup</div>
+            <div className="font-display text-[26px] leading-tight font-bold text-brand-dark tabular-nums">
+              {readyList.length}
+            </div>
+            <div className="font-body text-[11px] text-muted-text">Waiting for rider &rsaquo;</div>
+          </div>
+        </button>
+
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm flex items-center gap-3.5">
+          <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[24px]">currency_rupee</span>
+          </span>
+          <div className="min-w-0">
+            <div className="font-label text-label-sm text-muted-text">Total Revenue</div>
+            <div className="font-display text-[24px] leading-tight font-bold text-brand-dark tabular-nums truncate">
+              {formatMoney(data.stats.gross_sales_minor ?? 0)}
+            </div>
+            <div className="font-body text-[11px] text-success">
+              {data.stats.completed_orders ?? 0} completed orders
+            </div>
+          </div>
         </div>
       </div>
 
+      {/* Main Split: Live Orders Table + Kitchen Status Donut */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_290px] gap-5 items-start">
+        <div className="bg-brand-white border border-brand-light rounded-2xl shadow-sm overflow-hidden">
+          <div className="p-4 md:p-5 border-b border-brand-light/70 flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-lg bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[18px]">bolt</span>
+                </span>
+                <h2 className="font-headline text-headline-sm font-bold text-brand-dark">Live Orders</h2>
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3 top-1/2 -translate-y-1/2">
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search orders..."
+                  className="w-full rounded-full bg-surface-subtle border border-brand-light pl-9 pr-3.5 py-1.5 text-body-sm focus:border-brand-orange focus:ring-0"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-4 overflow-x-auto no-scrollbar border-b border-brand-light/50 -mb-4 md:-mb-5">
+              {(
+                [
+                  { key: 'ALL', label: `All (${orders.length})` },
+                  { key: 'NEW', label: `New (${newOrdersList.length})` },
+                  { key: 'PREPARING', label: `Preparing (${preparingList.length})` },
+                  { key: 'READY', label: `Ready (${readyList.length})` },
+                  { key: 'COMPLETED', label: `Completed (${completedList.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setOrderTab(tab.key)}
+                  className={`pb-3 font-label text-label-sm whitespace-nowrap border-b-2 transition-colors ${
+                    orderTab === tab.key
+                      ? 'border-brand-orange text-brand-orange font-bold'
+                      : 'border-transparent text-muted-text hover:text-brand-dark'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="divide-y divide-brand-light/70">
+            {tabFilteredOrders.length === 0 ? (
+              <div className="p-10 text-center font-body text-body-sm text-muted-text">
+                No orders in this tab yet.
+              </div>
+            ) : (
+              tabFilteredOrders.slice(0, 12).map((o) => (
+                <div
+                  key={o.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-subtle/60 transition-colors"
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="min-w-[110px]">
+                      <div className="font-mono text-mono-sm font-bold text-brand-dark">{o.order_number}</div>
+                      <div className="font-body text-[11px] text-muted-text">
+                        {new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </div>
+                    </div>
+
+                    <span className={`px-3 py-1 rounded-full font-label text-[11px] font-semibold whitespace-nowrap ${statusPillClass(o.status)}`}>
+                      {o.status.replace(/_/g, ' ')}
+                    </span>
+
+                    <div className="min-w-0 hidden md:block">
+                      <div className="font-label text-label-md text-brand-dark truncate">
+                        {o.customer_name || 'Customer'}
+                      </div>
+                      <div className="font-mono text-[11px] text-muted-text tabular-nums">
+                        {formatMoney(o.total_minor)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                    <span className="md:hidden font-mono text-label-sm font-bold text-brand-dark tabular-nums">
+                      {formatMoney(o.total_minor)}
+                    </span>
+                    <OrderActionButtons order={o} onUpdated={load} />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Right: Kitchen Status Donut Card */}
+        <aside className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-5">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-brand-orange text-[20px]">bar_chart</span>
+            <h2 className="font-headline text-headline-sm font-bold text-brand-dark">Kitchen Status</h2>
+          </div>
+
+          <div className="flex justify-center">
+            <div className="relative w-36 h-36 flex items-center justify-center">
+              <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
+                <circle cx="60" cy="60" r="48" fill="none" stroke="#F4F2EE" strokeWidth="14" />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="48"
+                  fill="none"
+                  stroke="#D95326"
+                  strokeWidth="14"
+                  strokeLinecap="round"
+                  strokeDasharray={`${2 * Math.PI * 48}`}
+                  strokeDashoffset={`${2 * Math.PI * 48 * (1 - onTrackPct / 100)}`}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="font-display text-[26px] leading-none font-bold text-brand-dark tabular-nums">
+                  {onTrackPct}%
+                </span>
+                <span className="inline-flex items-center gap-1 font-label text-[11px] text-success mt-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                  On Track
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2.5 text-body-sm">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 text-brand-dark">
+                <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />
+                Preparing
+              </span>
+              <span className="font-mono font-bold tabular-nums">{preparingList.length}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 text-brand-dark">
+                <span className="w-2.5 h-2.5 rounded-full bg-success" />
+                Ready for Pickup
+              </span>
+              <span className="font-mono font-bold tabular-nums">{readyList.length}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 text-brand-dark">
+                <span className="w-2.5 h-2.5 rounded-full bg-error" />
+                New / Pending
+              </span>
+              <span className="font-mono font-bold tabular-nums">{newOrdersList.length}</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-orange-tint border border-brand-orange/15 p-3.5 flex items-center gap-3">
+            <span className="w-9 h-9 rounded-full bg-brand-white text-brand-orange inline-flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[20px]">schedule</span>
+            </span>
+            <div>
+              <div className="font-body text-[11px] text-muted-text">Avg. Preparation Time</div>
+              <div className="font-display text-[18px] font-bold text-brand-orange tabular-nums">
+                {data.restaurant.estimated_prep_minutes || 20} min
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
       {/* Restaurant Analytics & Visual Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-gutter-lg shadow-sm flex flex-col gap-4">
           <div>
             <h2 className="font-headline text-headline-sm text-brand-dark">Orders by Status</h2>
             <p className="font-body text-body-sm text-muted-text">Breakdown of all orders for {data.restaurant.name}</p>
@@ -379,28 +713,6 @@ export const PartnerDashboardPage: React.FC = () => {
           {categoryRows.length === 0 && dailyRows.length === 0 && (
             <p className="text-body-sm text-muted-text">No category or daily trend data yet.</p>
           )}
-        </div>
-      </div>
-
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-        <h2 className="font-headline text-headline-sm text-brand-dark mb-4">Incoming &amp; Active Orders — {data.restaurant.name}</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left font-body text-body-md">
-            <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-              <tr><th className="p-3">Order #</th><th className="p-3">Customer</th><th className="p-3">Total</th><th className="p-3">Status</th><th className="p-3">Action</th></tr>
-            </thead>
-            <tbody>
-              {orders.slice(0, 12).map((o) => (
-                <tr key={o.id} className="border-b border-brand-light">
-                  <td className="p-3 font-mono text-mono-sm font-bold">{o.order_number}</td>
-                  <td className="p-3">{o.customer_name || o.customer_id}</td>
-                  <td className="p-3 tabular-nums">{formatMoney(o.total_minor)}</td>
-                  <td className="p-3"><span className="px-2.5 py-0.5 rounded-full bg-orange-tint text-on-orange-tint font-label text-label-sm">{o.status.replace(/_/g, ' ')}</span></td>
-                  <td className="p-3"><OrderActionButtons order={o} onUpdated={load} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
       </div>
     </div>

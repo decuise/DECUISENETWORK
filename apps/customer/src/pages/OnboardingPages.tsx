@@ -5,6 +5,7 @@ import { isStrongPassword } from '@decuise/validation';
 import { useAuth } from '../context/AuthContext';
 import { useLocationContext } from '../context/LocationContext';
 import { DecuiseWritingAnimation } from '../components/DecuiseWritingAnimation';
+import { AddressPickerMap, MiniMapPreview } from '../components/OsmMap';
 
 type AddressTag = 'Home' | 'Office' | 'Other';
 
@@ -348,6 +349,12 @@ export const OnboardingConfirmAddressPage: React.FC = () => {
   const { detected, setManualLocation } = useLocationContext();
   const navigate = useNavigate();
   const [tag, setTag] = useState<AddressTag>('Other');
+  const [lat, setLat] = useState<number>(detected?.latitude || 16.5449);
+  const [lng, setLng] = useState<number>(detected?.longitude || 81.5212);
+  const [city, setCity] = useState<string>(detected?.city || '');
+  const [stateVal, setStateVal] = useState<string>(detected?.state || '');
+  const [postalCode, setPostalCode] = useState<string>(detected?.postal_code || '');
+  const [country, setCountry] = useState<string>(detected?.country || 'IN');
   const [addressText, setAddressText] = useState(() => {
     if (!detected) return '';
     return [detected.line1, detected.city, detected.state, detected.postal_code].filter(Boolean).join(', ');
@@ -355,6 +362,47 @@ export const OnboardingConfirmAddressPage: React.FC = () => {
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const handlePinMove = async (nextLat: number, nextLng: number) => {
+    setLat(nextLat);
+    setLng(nextLng);
+    setConfirmed(false);
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${nextLat}&lon=${nextLng}`
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          display_name?: string;
+          address?: {
+            house_number?: string;
+            road?: string;
+            neighbourhood?: string;
+            suburb?: string;
+            city?: string;
+            town?: string;
+            village?: string;
+            state?: string;
+            postcode?: string;
+            country_code?: string;
+          };
+        };
+        const a = data.address || {};
+        const line = [a.house_number, a.road].filter(Boolean).join(' ') || a.neighbourhood || a.suburb || '';
+        const nextCity = a.city || a.town || a.village || '';
+        const nextState = a.state || '';
+        const nextPostal = a.postcode || '';
+        const formatted = [line, nextCity, nextState, nextPostal].filter(Boolean).join(', ') || data.display_name || '';
+        if (formatted) setAddressText(formatted);
+        if (nextCity) setCity(nextCity);
+        if (nextState) setStateVal(nextState);
+        if (nextPostal) setPostalCode(nextPostal);
+        if (a.country_code) setCountry(a.country_code.toUpperCase());
+      }
+    } catch {
+      // Keep previous address text if reverse geocode fails
+    }
+  };
 
   const handleConfirm = async () => {
     setError('');
@@ -366,12 +414,12 @@ export const OnboardingConfirmAddressPage: React.FC = () => {
       const nextLoc = {
         label: addressText.trim(),
         line1: addressText.trim(),
-        city: detected?.city || '',
-        state: detected?.state || '',
-        postal_code: detected?.postal_code || '',
-        country: detected?.country || 'IN',
-        latitude: detected?.latitude || 0,
-        longitude: detected?.longitude || 0,
+        city: city || detected?.city || '',
+        state: stateVal || detected?.state || '',
+        postal_code: postalCode || detected?.postal_code || '',
+        country: country || detected?.country || 'IN',
+        latitude: lat,
+        longitude: lng,
       };
       setManualLocation(nextLoc);
 
@@ -398,10 +446,17 @@ export const OnboardingConfirmAddressPage: React.FC = () => {
 
   return (
     <OnboardingShell>
-      <div className="flex flex-col gap-4 pt-2">
+      <div className="flex flex-col gap-3.5 pt-2">
         <span className="font-label text-label-md text-brand-dark">Save Address as</span>
 
         <AddressTagToggle value={tag} onChange={setTag} />
+
+        <div className="flex flex-col gap-1">
+          <AddressPickerMap latitude={lat} longitude={lng} onChange={(la, ln) => void handlePinMove(la, ln)} />
+          <span className="font-body text-[11px] text-muted-text">
+            Drag the pin or tap on the map to adjust your exact delivery spot.
+          </span>
+        </div>
 
         <textarea
           rows={3}
@@ -569,14 +624,11 @@ export const OnboardingManualAddressPage: React.FC = () => {
                 placeholder="Area, City, State, Pincode"
                 className="flex-1 rounded-xl bg-brand-white border border-brand-dark/20 focus:border-brand-orange px-3.5 py-2 text-body-sm text-brand-dark placeholder:text-muted-text focus:ring-0 resize-none"
               />
-              <button
-                type="button"
-                onClick={() => navigate('/onboarding/location')}
-                title="Change location"
-                className="w-14 h-14 shrink-0 rounded-xl bg-[#F3EEFA] border border-brand-light flex items-center justify-center"
-              >
-                <span className="material-symbols-outlined text-brand-purple text-[26px]">location_on</span>
-              </button>
+              <MiniMapPreview
+                latitude={detected?.latitude || 0}
+                longitude={detected?.longitude || 0}
+                onClick={() => navigate('/onboarding/confirm-address')}
+              />
             </div>
           </div>
 
