@@ -1073,9 +1073,9 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
     }
     try {
       const res = await apiClient.post<{ connected: boolean; status_code: number }>('/api/v1/admin/payments/test-youpi');
-      setPayTestMsg(`Connected to YouPI-PG (HTTP ${res.data?.status_code || 200}).`);
+      setPayTestMsg(`Connected to Decuise Pay (HTTP ${res.data?.status_code || 200}).`);
     } catch (err) {
-      setPayTestErr(err instanceof Error ? err.message : 'Unable to reach YouPI-PG server.');
+      setPayTestErr(err instanceof Error ? err.message : 'Unable to reach Decuise Pay server.');
     }
   };
 
@@ -1090,7 +1090,7 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
       const res = await apiClient.put<PlatformSettings>('/api/v1/admin/settings', nextSettings);
       if (res.data) setSettings(res.data);
       const label =
-        field === 'youpi_enabled' ? 'YouPI-PG Gateway' : field === 'upi_enabled' ? 'Direct UPI QR' : 'Cash on Delivery';
+        field === 'youpi_enabled' ? 'Decuise Pay Gateway' : field === 'upi_enabled' ? 'Direct UPI QR' : 'Cash on Delivery';
       setPaySaved(`${label} is now ${nextValue ? 'ENABLED (accepting payments)' : 'DISABLED (stopped)'}.`);
     } catch (err) {
       setSettings(settings);
@@ -1106,7 +1106,7 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
             <div>
               <h2 className="font-headline text-headline-sm text-brand-dark">Live Payment Gateway Controls</h2>
               <p className="font-body text-body-sm text-muted-text">
-                Instantly enable or disable payment methods on customer checkout. (To start/stop the YouPI-PG Node server itself, run or stop it on your host machine.)
+                Instantly enable or disable payment methods on customer checkout. (To start/stop the Decuise Pay engine itself, run or stop it on your host machine.)
               </p>
             </div>
             {paySaved && <span className="font-label text-label-sm text-success">{paySaved}</span>}
@@ -1116,8 +1116,8 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
               [
                 {
                   key: 'youpi_enabled' as const,
-                  title: 'YouPI-PG Gateway',
-                  desc: 'Instant UPI checkout via your YouPI-PG server',
+                  title: 'Decuise Pay Gateway',
+                  desc: 'Instant UPI checkout via your Decuise Pay engine',
                   enabled: settings.youpi_enabled ?? false,
                 },
                 {
@@ -1222,14 +1222,14 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
             e.preventDefault();
             setPaySaved('');
             await apiClient.put('/api/v1/admin/settings', settings);
-            setPaySaved('Payment, COD & YouPI-PG settings saved.');
+            setPaySaved('Payment, COD & Decuise Pay settings saved.');
           }}
           className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-2 gap-4"
         >
           <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Management: COD, Zero-Fee UPI &amp; YouPI-PG</h2>
-              <p className="font-body text-body-sm text-muted-text">Control Cash on Delivery, zero-fee direct UPI payments, and your self-hosted YouPI-PG gateway.</p>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Management: COD, Zero-Fee UPI &amp; Decuise Pay</h2>
+              <p className="font-body text-body-sm text-muted-text">Control Cash on Delivery, zero-fee direct UPI payments, and your self-hosted Decuise Pay gateway.</p>
             </div>
             <button
               type="button"
@@ -2201,7 +2201,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
     try {
       const res = await apiClient.put<PlatformSettings>('/api/v1/admin/settings', next);
       if (res.data) setSettings(res.data);
-      const name = field === 'youpi_enabled' ? 'YouPI-PG' : field === 'upi_enabled' ? 'Direct UPI QR' : 'COD';
+      const name = field === 'youpi_enabled' ? 'Decuise Pay' : field === 'upi_enabled' ? 'Direct UPI QR' : 'COD';
       setStatusMsg(`${name} is now ${nextVal ? 'ENABLED' : 'STOPPED'}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle payment method.');
@@ -2218,10 +2218,10 @@ export const AdminPaymentGatewayPage: React.FC = () => {
     try {
       await apiClient.put('/api/v1/admin/settings', settings);
       const res = await apiClient.post<{ connected: boolean; status_code: number }>('/api/v1/admin/payments/test-youpi');
-      setStatusMsg(`Connected to YouPI-PG (HTTP ${res.data?.status_code || 200}).`);
+      setStatusMsg(`Connected to Decuise Pay (HTTP ${res.data?.status_code || 200}).`);
       await loadSettingsAndOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach YouPI-PG.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reach Decuise Pay.');
     } finally {
       setBusy(false);
     }
@@ -2240,7 +2240,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
         isActive: true,
       });
       setNewVpa('');
-      setStatusMsg('Receiving UPI VPA added to YouPI-PG.');
+      setStatusMsg('Receiving UPI VPA added to Decuise Pay.');
       await loadSettingsAndOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add UPI VPA.');
@@ -2274,7 +2274,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
     setErrorMsg('');
     try {
       await apiClient.post('/api/v1/admin/youpi/queue/clear');
-      setStatusMsg('YouPI-PG waiting queue cleared.');
+      setStatusMsg('Decuise Pay waiting queue cleared.');
       await loadSettingsAndOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to clear queue.');
@@ -2306,8 +2306,8 @@ export const AdminPaymentGatewayPage: React.FC = () => {
       await apiClient.post('/api/v1/admin/youpi/rotate-keys', { target });
       setStatusMsg(
         target === 'api_key'
-          ? 'Merchant API Key rotated on YouPI-PG and synced to decuIse.'
-          : 'Webhook Secret rotated on YouPI-PG and synced to decuIse.',
+          ? 'Merchant API Key rotated on Decuise Pay and synced to decuise.'
+          : 'Webhook Secret rotated on Decuise Pay and synced to decuise.',
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Key rotation failed.');
@@ -2330,9 +2330,9 @@ export const AdminPaymentGatewayPage: React.FC = () => {
         <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Gateway Control Hub</h2>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Decuise Pay Control Hub</h2>
               <p className="font-body text-body-sm text-muted-text">
-                Manage YouPI-PG, Direct UPI QR, COD, receiving VPAs, live queue, and keys directly from decuIse Admin. (Your Cloudflare Tunnel keeps running on its host.)
+                Manage Decuise Pay, Direct UPI QR, COD, receiving VPAs, live queue, and keys directly from decuise Admin. (Your Cloudflare Tunnel keeps running on its host.)
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -2360,7 +2360,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
             {(
               [
-                { key: 'youpi_enabled' as const, title: 'YouPI-PG Gateway', enabled: settings.youpi_enabled ?? false },
+                { key: 'youpi_enabled' as const, title: 'Decuise Pay Gateway', enabled: settings.youpi_enabled ?? false },
                 { key: 'upi_enabled' as const, title: 'Direct UPI QR', enabled: settings.upi_enabled ?? true },
                 { key: 'cod_enabled' as const, title: 'Cash on Delivery', enabled: settings.cod_enabled ?? true },
               ]
@@ -2388,34 +2388,34 @@ export const AdminPaymentGatewayPage: React.FC = () => {
 
           <form onSubmit={saveConfig} className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-4 border-t border-brand-light">
             <input
-              placeholder="YouPI-PG Public Tunnel URL (e.g. https://pay-api.yourdomain.com)"
+              placeholder="Decuise Pay Public Tunnel URL (e.g. https://pay.decuise.in)"
               value={settings.youpi_api_url ?? ''}
               onChange={(e) => setSettings({ ...settings, youpi_api_url: e.target.value })}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <input
-              placeholder="YouPI Merchant ID (X-Merchant-Id)"
+              placeholder="Decuise Pay Merchant ID (X-Merchant-Id)"
               value={settings.youpi_merchant_id ?? ''}
               onChange={(e) => setSettings({ ...settings, youpi_merchant_id: e.target.value })}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <input
               type="password"
-              placeholder="YouPI Admin API Token (leave blank to keep existing)"
+              placeholder="Decuise Pay Admin API Token (leave blank to keep existing)"
               value={settings.youpi_admin_token ?? ''}
               onChange={(e) => setSettings({ ...settings, youpi_admin_token: e.target.value })}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <input
               type="password"
-              placeholder="YouPI Merchant API Key (leave blank to keep existing)"
+              placeholder="Decuise Pay Merchant API Key (leave blank to keep existing)"
               value={settings.youpi_api_key ?? ''}
               onChange={(e) => setSettings({ ...settings, youpi_api_key: e.target.value })}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <input
               type="password"
-              placeholder="YouPI Webhook Secret (leave blank to keep existing)"
+              placeholder="Decuise Pay Webhook Secret (leave blank to keep existing)"
               value={settings.youpi_webhook_secret ?? ''}
               onChange={(e) => setSettings({ ...settings, youpi_webhook_secret: e.target.value })}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
@@ -2462,7 +2462,7 @@ export const AdminPaymentGatewayPage: React.FC = () => {
             </button>
           </form>
           {upiList.length === 0 ? (
-            <p className="font-body text-body-sm text-muted-text">No VPAs loaded yet. Connect your YouPI-PG tunnel &amp; Admin Token to manage VPAs.</p>
+            <p className="font-body text-body-sm text-muted-text">No VPAs loaded yet. Connect your Decuise Pay tunnel &amp; Admin Token to manage VPAs.</p>
           ) : (
             <div className="flex flex-col gap-2">
               {upiList.map((acc) => (

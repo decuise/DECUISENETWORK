@@ -26,7 +26,7 @@ const ADMIN_NAV_GROUPS = [
     group: 'Finance',
     items: [
       { label: 'Pricing & Commission', path: '/pricing-commission', icon: 'percent' },
-      { label: 'Payment Gateway', path: '/payment-gateway', icon: 'account_balance_wallet' },
+      { label: 'Decuise Pay', path: '/payment-gateway', icon: 'account_balance_wallet' },
       { label: 'Finance & Config', path: '/finance', icon: 'payments' },
       { label: 'Refunds & Reports', path: '/refunds', icon: 'currency_exchange' },
     ],
