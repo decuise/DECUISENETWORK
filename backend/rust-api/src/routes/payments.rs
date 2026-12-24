@@ -1103,3 +1103,49 @@ pub async fn youpi_admin_rotate_keys(mut req: Request, env: &Env) -> Result<Resp
         Err((s, c, m)) => json_err(s, c, &m),
     }
 }
+
+/// Strictly allowlisted proxy forwarding every operational Decuise Pay / YouPI-PG
+/// admin API route through the Rust Worker so `admin_api_token` never leaves the server.
+pub async fn youpi_admin_proxy(
+    mut req: Request,
+    env: &Env,
+    method: Method,
+    upstream_path: &str,
+) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_permission(&user, "MANAGE_FINANCE") {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let settings = load_settings(&db).await;
+
+    let body: Option<serde_json::Value> = if matches!(method, Method::Post | Method::Put | Method::Patch) {
+        req.json().await.ok()
+    } else {
+        None
+    };
+
+    // Preserve merchantId query param on GET requests when configured
+    let full_path = if matches!(method, Method::Get) && !settings.youpi_merchant_id.trim().is_empty() && !upstream_path.contains('?') {
+        let sep = if upstream_path.contains('?') { "&" } else { "?" };
+        format!("{upstream_path}{sep}merchantId={}", settings.youpi_merchant_id.trim())
+    } else {
+        upstream_path.to_string()
+    };
+
+    match youpi_admin_fetch(&settings, method, &full_path, body).await {
+        Ok((st, v)) if (200..300).contains(&st) => json_ok(v, st),
+        Ok((st, v)) => {
+            let msg = v
+                .get("error")
+                .or_else(|| v.get("message"))
+                .and_then(|e| e.as_str())
+                .unwrap_or("Decuise Pay request failed");
+            json_err(st, "DECUISPAY_ADMIN_ERROR", msg)
+        }
+        Err((s, c, m)) => json_err(s, c, &m),
+    }
+}

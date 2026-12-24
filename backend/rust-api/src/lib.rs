@@ -197,6 +197,46 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             routes::payments::youpi_admin_upi_action(req, &ctx.env, id, "delete").await
         })
         .post_async("/api/v1/admin/youpi/rotate-keys", |req, ctx| async move { routes::payments::youpi_admin_rotate_keys(req, &ctx.env).await })
+        // Full Decuise Pay / YouPI-PG Admin Proxy (strictly allowlisted, MANAGE_FINANCE guarded)
+        .get_async("/api/v1/admin/youpi/all-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/all-settings").await })
+        .post_async("/api/v1/admin/youpi/all-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/all-settings").await })
+        .get_async("/api/v1/admin/youpi/merchant-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/merchant-settings").await })
+        .post_async("/api/v1/admin/youpi/merchant-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/merchant-settings").await })
+        .get_async("/api/v1/admin/youpi/upi-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/upi-settings").await })
+        .post_async("/api/v1/admin/youpi/upi-settings", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/upi-settings").await })
+        .get_async("/api/v1/admin/youpi/merchants", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/merchants").await })
+        .post_async("/api/v1/admin/youpi/merchants", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/merchants").await })
+        .get_async("/api/v1/admin/youpi/counter-pending", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/counter-pending").await })
+        .post_async("/api/v1/admin/youpi/counter-confirm", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/counter-confirm").await })
+        .post_async("/api/v1/admin/youpi/counter-decline", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/counter-decline").await })
+        .get_async("/api/v1/admin/youpi/cod-orders", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/cod-orders").await })
+        .get_async("/api/v1/admin/youpi/observers", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/observers").await })
+        .get_async("/api/v1/admin/youpi/gmail/credentials", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/gmail/credentials").await })
+        .post_async("/api/v1/admin/youpi/gmail/credentials", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/gmail/credentials").await })
+        .get_async("/api/v1/admin/youpi/gmail/oauth/start", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/gmail/oauth/start").await })
+        .post_async("/api/v1/admin/youpi/gmail/disconnect", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/gmail/disconnect").await })
+        .post_async("/api/v1/admin/youpi/gmail/test", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/gmail/test").await })
+        .get_async("/api/v1/admin/youpi/whatsapp/status", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/whatsapp/status").await })
+        .get_async("/api/v1/admin/youpi/whatsapp/qr", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/whatsapp/qr").await })
+        .post_async("/api/v1/admin/youpi/whatsapp/reconnect", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/whatsapp/reconnect").await })
+        .post_async("/api/v1/admin/youpi/whatsapp/pairing-code", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/whatsapp/pairing-code").await })
+        .post_async("/api/v1/admin/youpi/whatsapp/disconnect", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/whatsapp/disconnect").await })
+        .post_async("/api/v1/admin/youpi/whatsapp/test-message", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/whatsapp/test-message").await })
+        .get_async("/api/v1/admin/youpi/security/banned-users", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/security/banned-users").await })
+        .post_async("/api/v1/admin/youpi/security/unban", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/security/unban").await })
+        .post_async("/api/v1/admin/youpi/security/manual-ban", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/security/manual-ban").await })
+        .get_async("/api/v1/admin/youpi/security/events", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/security/events").await })
+        .get_async("/api/v1/admin/youpi/security/history", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/security/history").await })
+        .get_async("/api/v1/admin/youpi/tickets", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/tickets").await })
+        .post_async("/api/v1/admin/youpi/tickets/:id/resolve", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            let path = format!("/api/v1/admin/tickets/{id}/resolve");
+            routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, &path).await
+        })
+        .get_async("/api/v1/admin/youpi/customers", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/customers").await })
+        .get_async("/api/v1/admin/youpi/tunnel/status", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/tunnel/status").await })
+        .post_async("/api/v1/admin/youpi/tunnel/start", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/tunnel/start").await })
+        .post_async("/api/v1/admin/youpi/tunnel/stop", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/tunnel/stop").await })
         .post_async("/api/v1/admin/payments/:id/verify", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::payments::admin_verify_payment(req, &ctx.env, id).await
