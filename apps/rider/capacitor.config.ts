@@ -4,7 +4,11 @@ const config: CapacitorConfig = {
     appId: 'com.decuise.rider',
     appName: 'Decuise Rider',
     webDir: 'dist',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FCFBF9',
+    server: {
+        hostname: 'rider.decuise.in',
+        androidScheme: 'https',
+    },
     android: {
         allowMixedContent: false,
     },

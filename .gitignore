@@ -26,3 +26,8 @@ cloudflared-master/
 *.log
 .DS_Store
 Thumbs.db
+
+# Android Play Store signing secrets
+*.jks
+*.keystore
+keystore.properties
