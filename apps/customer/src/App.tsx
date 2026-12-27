@@ -72,6 +72,11 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [showNativeIntro]);
 
+  if (typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/delete-account')) {
+    window.location.replace(window.location.pathname === '/delete-account' ? '/privacy.html#delete-account' : '/privacy.html');
+    return null;
+  }
+
   if (!devUnlocked) {
     return (
       <>
