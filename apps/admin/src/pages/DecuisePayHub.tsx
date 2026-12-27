@@ -59,6 +59,10 @@ export const DecuisePayHub: React.FC = () => {
   const [waPairingCode, setWaPairingCode] = useState('');
   const [waTestTo, setWaTestTo] = useState('');
   const [waTestMsg, setWaTestMsg] = useState('Decuise Pay WhatsApp observer test.');
+  const [smsDevices, setSmsDevices] = useState<GenericRecord[]>([]);
+  const [smsQrSvg, setSmsQrSvg] = useState('');
+  const [smsToken, setSmsToken] = useState('');
+  const [smsGatewayUrl, setSmsGatewayUrl] = useState('');
 
   // Security tab
   const [bannedUsers, setBannedUsers] = useState<GenericRecord[]>([]);
@@ -115,10 +119,11 @@ export const DecuisePayHub: React.FC = () => {
         if (b.primaryColor) setBrandColor(String(b.primaryColor));
         if (b.supportEmail) setBrandEmail(String(b.supportEmail));
       } else if (target === 'observers') {
-        const [obsRes, gmRes, waRes] = await Promise.allSettled([
+        const [obsRes, gmRes, waRes, smsRes] = await Promise.allSettled([
           apiClient.get<GenericRecord>('/api/v1/admin/youpi/observers'),
           apiClient.get<GenericRecord>('/api/v1/admin/youpi/gmail/credentials'),
           apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/status'),
+          apiClient.get<GenericRecord>('/api/v1/admin/youpi/sms-gateway/devices'),
         ]);
         if (obsRes.status === 'fulfilled') setObservers(obsRes.value.data ?? null);
         if (gmRes.status === 'fulfilled') {
@@ -128,6 +133,10 @@ export const DecuisePayHub: React.FC = () => {
           if (g?.connectedEmail) setGmailEmail(String(g.connectedEmail));
         }
         if (waRes.status === 'fulfilled') setWaStatus(waRes.value.data ?? null);
+        if (smsRes.status === 'fulfilled') {
+          const arr = smsRes.value.data?.devices;
+          setSmsDevices(Array.isArray(arr) ? (arr as GenericRecord[]) : []);
+        }
       } else if (target === 'security') {
         const [banRes, evRes] = await Promise.allSettled([
           apiClient.get<GenericRecord>('/api/v1/admin/youpi/security/banned-users'),
@@ -743,6 +752,101 @@ export const DecuisePayHub: React.FC = () => {
                 {JSON.stringify(waStatus, null, 2)}
               </pre>
             </details>
+          </div>
+
+          <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-headline-sm text-brand-dark">Android SMS Observer (Decuise SMS Observer APK)</h2>
+                <p className="font-body text-body-xs text-muted-text mt-0.5">
+                  Pair your phone by scanning the Pairing QR in the <strong>Decuise SMS Observer</strong> app, or use the Enrollment Token below.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy || !overview?.connected}
+                onClick={() => void runAction(async () => {
+                  const r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/sms-gateway/pair-qr');
+                  const d = r.data ?? {};
+                  setSmsQrSvg(String(d.qrSvg || d.pairingQrSvg || ''));
+                  setSmsToken(String(d.enrollmentToken || d.token || ''));
+                  setSmsGatewayUrl(String(d.gatewayUrl || d.serverUrl || ''));
+                  if (Array.isArray(d.devices)) setSmsDevices(d.devices as GenericRecord[]);
+                }, 'Android SMS Pairing QR & Enrollment Token generated (valid 10 mins).')}
+                className="px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm disabled:opacity-50"
+              >
+                Generate Pairing QR &amp; Token
+              </button>
+            </div>
+
+            {(smsQrSvg || smsToken) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light items-center">
+                {smsQrSvg && (
+                  <div className="flex flex-col items-center gap-2">
+                    <div
+                      className="bg-white p-3 rounded-DEFAULT border border-brand-light w-56 h-56 flex items-center justify-center overflow-hidden [&>svg]:w-full [&>svg]:h-full"
+                      dangerouslySetInnerHTML={{ __html: smsQrSvg }}
+                    />
+                    <span className="font-body text-body-xs text-muted-text">Scan inside Decuise SMS Observer → SCAN PAIRING QR</span>
+                  </div>
+                )}
+                {smsToken && (
+                  <div className="flex flex-col gap-2">
+                    <div className="font-label text-label-sm text-brand-dark">Manual Pairing Credentials</div>
+                    <div className="p-2.5 rounded-DEFAULT bg-surface border border-brand-light font-mono text-xs break-all">
+                      <strong>URL:</strong> {smsGatewayUrl || 'https://pay.decuise.in'}
+                    </div>
+                    <div className="p-2.5 rounded-DEFAULT bg-surface border border-brand-light font-mono text-xs break-all">
+                      <strong>Enrollment Token:</strong> {smsToken}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(smsToken)}
+                      className="self-start px-3.5 py-1.5 rounded-full bg-surface border border-brand-light font-label text-label-sm hover:border-brand-dark"
+                    >
+                      Copy Enrollment Token
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="border-t border-brand-light pt-3">
+              <div className="font-label text-label-sm text-muted-text uppercase mb-2">
+                Paired Android Devices ({smsDevices.length})
+              </div>
+              {smsDevices.length === 0 ? (
+                <p className="font-body text-body-sm text-muted-text">No Android SMS observer phones paired yet.</p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {smsDevices.map((d) => {
+                    const id = String(d.id || d.deviceId || '');
+                    return (
+                      <div key={id} className="p-3 rounded-DEFAULT bg-surface-subtle border border-brand-light flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-label text-label-md text-brand-dark">
+                            {String(d.deviceName || d.deviceModel || 'Android Observer')}
+                          </div>
+                          <div className="font-mono text-body-xs text-muted-text">
+                            ID: {id} · Last heartbeat: {String(d.lastHeartbeatAt || 'Just paired')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runAction(async () => {
+                            await apiClient.delete(`/api/v1/admin/youpi/sms-gateway/devices/${id}`);
+                          }, `Removed Android SMS observer ${id}.`)}
+                          className="px-3.5 py-1.5 rounded-full bg-error/10 border border-error/30 text-error font-label text-label-sm"
+                        >
+                          Remove Device
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
