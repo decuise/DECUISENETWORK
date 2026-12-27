@@ -259,6 +259,13 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/admin/youpi/tunnel/status", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/tunnel/status").await })
         .post_async("/api/v1/admin/youpi/tunnel/start", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/tunnel/start").await })
         .post_async("/api/v1/admin/youpi/tunnel/stop", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Post, "/api/v1/admin/tunnel/stop").await })
+        .get_async("/api/v1/admin/youpi/sms-gateway/pair-qr", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/sms-gateway/pair-qr").await })
+        .get_async("/api/v1/admin/youpi/sms-gateway/devices", |req, ctx| async move { routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Get, "/api/v1/admin/sms-gateway/devices").await })
+        .delete_async("/api/v1/admin/youpi/sms-gateway/devices/:id", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            let path = format!("/api/v1/admin/sms-gateway/devices/{id}");
+            routes::payments::youpi_admin_proxy(req, &ctx.env, worker::Method::Delete, &path).await
+        })
         .post_async("/api/v1/admin/payments/:id/verify", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::payments::admin_verify_payment(req, &ctx.env, id).await
