@@ -828,9 +828,6 @@ pub async fn get_platform_settings(req: Request, env: &Env) -> Result<Response> 
         .unwrap_or_default();
     cfg.ownpay_api_key.clear();
     cfg.ownpay_webhook_secret.clear();
-    cfg.youpi_api_key.clear();
-    cfg.youpi_webhook_secret.clear();
-    cfg.youpi_admin_token.clear();
     json_ok(cfg, 200)
 }
 
@@ -849,9 +846,6 @@ pub async fn update_platform_settings(mut req: Request, env: &Env) -> Result<Res
     let db = get_d1(env)?;
     if body.ownpay_api_key.trim().is_empty()
         || body.ownpay_webhook_secret.trim().is_empty()
-        || body.youpi_api_key.trim().is_empty()
-        || body.youpi_webhook_secret.trim().is_empty()
-        || body.youpi_admin_token.trim().is_empty()
     {
         let existing_row = db
             .prepare("SELECT value_json FROM platform_settings WHERE key = 'config' LIMIT 1")
@@ -864,15 +858,6 @@ pub async fn update_platform_settings(mut req: Request, env: &Env) -> Result<Res
             if body.ownpay_webhook_secret.trim().is_empty() {
                 body.ownpay_webhook_secret = prev.ownpay_webhook_secret;
             }
-            if body.youpi_api_key.trim().is_empty() {
-                body.youpi_api_key = prev.youpi_api_key;
-            }
-            if body.youpi_webhook_secret.trim().is_empty() {
-                body.youpi_webhook_secret = prev.youpi_webhook_secret;
-            }
-            if body.youpi_admin_token.trim().is_empty() {
-                body.youpi_admin_token = prev.youpi_admin_token;
-            }
         }
     }
     let json_str = serde_json::to_string(&body).unwrap_or_default();
@@ -884,9 +869,6 @@ pub async fn update_platform_settings(mut req: Request, env: &Env) -> Result<Res
     let mut safe_resp = body;
     safe_resp.ownpay_api_key.clear();
     safe_resp.ownpay_webhook_secret.clear();
-    safe_resp.youpi_api_key.clear();
-    safe_resp.youpi_webhook_secret.clear();
-    safe_resp.youpi_admin_token.clear();
     write_audit(&db, &user.id, user.role.as_str(), "UPDATE_SETTINGS", "PLATFORM", "config", serde_json::to_value(&safe_resp).unwrap_or_default()).await;
     json_ok(safe_resp, 200)
 }

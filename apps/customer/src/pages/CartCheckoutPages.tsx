@@ -103,7 +103,7 @@ export const CartAndCheckoutPage: React.FC = () => {
         setPayConfig(res.data);
         if (res.data.cod_enabled) setPaymentMethod('CASH_ON_DELIVERY');
         else if (res.data.upi_enabled) setPaymentMethod('ONLINE_WALLET');
-        else if (res.data.youpi_enabled || res.data.ownpay_enabled) setPaymentMethod('ONLINE_CARD');
+        else if (res.data.ownpay_enabled) setPaymentMethod('ONLINE_CARD');
       }
     }).catch(() => {});
   }, []);
@@ -415,7 +415,7 @@ export const CartAndCheckoutPage: React.FC = () => {
                 );
               })()}
 
-              {(payConfig?.youpi_enabled || payConfig?.ownpay_enabled) && (() => {
+              {payConfig?.ownpay_enabled && (() => {
                 const selected = paymentMethod === 'ONLINE_CARD';
                 return (
                   <button
