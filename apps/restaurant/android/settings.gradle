@@ -1,3 +1,4 @@
+rootProject.name = 'decuise-partner-android'
 include ':app'
 
 apply from: 'capacitor.settings.gradle'
