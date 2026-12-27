@@ -1,4 +1,4 @@
-rootProject.name = 'decuise-rider-android'
+    rootProject.name = 'decuise-rider-android'
 include ':app'
 
 apply from: 'capacitor.settings.gradle'
