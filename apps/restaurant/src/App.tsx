@@ -17,6 +17,7 @@ import {
 } from './pages/PartnerPages';
 import { PartnerLiveOrdersPage } from './pages/LiveOrdersPage';
 import { PartnerActiveRidersPage } from './pages/ActiveRidersPage';
+import { PartnerOfferZonePage } from './pages/OfferZonePage';
 
 const ProtectedPartner: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
   const { user, loading } = useAuth();
@@ -35,6 +36,7 @@ export const App: React.FC = () => (
         <Route path="/live-orders" element={<ProtectedPartner title="Live Orders"><PartnerLiveOrdersPage /></ProtectedPartner>} />
         <Route path="/orders" element={<ProtectedPartner title="Order Management"><PartnerOrdersPage /></ProtectedPartner>} />
         <Route path="/active-riders" element={<ProtectedPartner title="Active Riders"><PartnerActiveRidersPage /></ProtectedPartner>} />
+        <Route path="/offer-zone" element={<ProtectedPartner title="Offer Zone"><PartnerOfferZonePage /></ProtectedPartner>} />
         <Route path="/menu" element={<ProtectedPartner title="Menu & Categories"><PartnerMenuPage /></ProtectedPartner>} />
         <Route path="/categories" element={<Navigate to="/menu" replace />} />
         <Route path="/profile" element={<ProtectedPartner title="Profile & Settings"><PartnerSettingsPage /></ProtectedPartner>} />

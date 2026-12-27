@@ -1722,20 +1722,33 @@ export const PartnerSettingsPage: React.FC = () => {
               initialLat={kitchenLat}
               initialLng={kitchenLng}
               onClose={() => setMapPickerOpen(false)}
-              onConfirm={(latStr, lngStr, addr) => {
+              onConfirm={async (latStr, lngStr, addr) => {
                 setKitchenLat(latStr);
                 setKitchenLng(lngStr);
                 const finalAddr = addr || kitchenAddress.trim();
                 if (addr) setKitchenAddress(addr);
-                if (restaurant?.id) {
-                  localStorage.setItem(
-                    `decuise_partner_location_${restaurant.id}`,
-                    JSON.stringify({ lat: latStr, lng: lngStr, address: finalAddr })
-                  );
-                }
-                setLocError('');
-                setLocMsg('Kitchen pin updated and saved!');
                 setMapPickerOpen(false);
+                setLocError('');
+                try {
+                  const latNum = Number(latStr);
+                  const lngNum = Number(lngStr);
+                  if (Number.isFinite(latNum) && Number.isFinite(lngNum)) {
+                    await apiClient.put('/api/v1/partner/profile', {
+                      latitude: latNum,
+                      longitude: lngNum,
+                      address_line1: finalAddr,
+                    });
+                  }
+                  if (restaurant?.id) {
+                    localStorage.setItem(
+                      `decuise_partner_location_${restaurant.id}`,
+                      JSON.stringify({ lat: latStr, lng: lngStr, address: finalAddr })
+                    );
+                  }
+                  setLocMsg('Kitchen pin saved to database for live rider & customer tracking!');
+                } catch (err) {
+                  setLocError(err instanceof Error ? err.message : 'Unable to save pin to server; click Save Location to retry.');
+                }
               }}
             />
           )}

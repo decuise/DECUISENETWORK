@@ -8,6 +8,7 @@ const BASE_NAV_ITEMS = [
   { label: 'Live Orders', path: '/live-orders', icon: 'bolt' },
   { label: 'Orders', path: '/orders', icon: 'receipt_long' },
   { label: 'Active Riders', path: '/active-riders', icon: 'two_wheeler' },
+  { label: 'Offer Zone', path: '/offer-zone', icon: 'local_offer' },
   { label: 'Menu & Categories', path: '/menu', icon: 'restaurant_menu' },
   { label: 'Operating Hours', path: '/hours', icon: 'schedule' },
   { label: 'Sales & Settlements', path: '/finance', icon: 'account_balance_wallet' },

@@ -172,6 +172,70 @@ async fn price_cart_items(
     Ok(priced)
 }
 
+async fn resolve_discount_for_restaurant(
+    db: &D1Database,
+    restaurant_id: &str,
+    priced: &[PricedLineItem],
+    subtotal_minor: i64,
+    code: Option<&str>,
+) -> Option<(String, i64)> {
+    let raw = code?.trim().to_uppercase();
+    if raw.is_empty() {
+        return None;
+    }
+
+    // 1. Check restaurant-scoped Offer Zone offers first (never cross-applies to other restaurants)
+    if let Ok(Some(row)) = db
+        .prepare(
+            "SELECT code, scope, menu_item_id, discount_type, discount_value, min_order_minor, max_discount_minor
+             FROM restaurant_offers
+             WHERE restaurant_id = ?1 AND UPPER(code) = ?2 AND is_active = 1
+             LIMIT 1",
+        )
+        .bind(&[restaurant_id.into(), raw.clone().into()])
+        .ok()?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+    {
+        let min_order = val_i64(row.get("min_order_minor"));
+        if subtotal_minor >= min_order {
+            let scope = val_str(row.get("scope"));
+            let base_amount = if scope == "ITEM" {
+                let target_item_id = val_str(row.get("menu_item_id"));
+                priced
+                    .iter()
+                    .filter(|i| i.menu_item_id == target_item_id)
+                    .map(|i| i.line_total_minor)
+                    .sum()
+            } else {
+                subtotal_minor
+            };
+
+            if base_amount > 0 {
+                let dtype = val_str(row.get("discount_type"));
+                let dval = val_i64(row.get("discount_value"));
+                let mut discount = if dtype == "PERCENT" {
+                    (base_amount * dval) / 100
+                } else {
+                    dval
+                };
+                if let Some(max_d) = row.get("max_discount_minor").and_then(|v| v.as_i64()) {
+                    if max_d > 0 {
+                        discount = discount.min(max_d);
+                    }
+                }
+                discount = discount.clamp(0, base_amount);
+                if discount > 0 {
+                    return Some((val_str(row.get("code")), discount));
+                }
+            }
+        }
+        return None;
+    }
+
+    None
+}
+
 async fn load_coupon(db: &D1Database, code: Option<&str>) -> Option<CouponSpec> {
     let raw = code?.trim().to_uppercase();
     if raw.is_empty() {
@@ -227,13 +291,26 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
     };
 
     let settings = load_platform_settings(&db).await;
-    let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
     let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
     let (delivery_fee_minor, distance_km) = resolve_delivery_fee_minor(&settings, &rest_row, addr_row.as_ref());
     let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
 
-    let totals = calculate_order_totals(
+    let rest_offer = resolve_discount_for_restaurant(
+        &db,
+        &body.restaurant_id,
+        &priced,
+        subtotal_preview,
+        body.coupon_code.as_deref(),
+    )
+    .await;
+    let coupon = if rest_offer.is_none() {
+        load_coupon(&db, body.coupon_code.as_deref()).await
+    } else {
+        None
+    };
+
+    let mut totals = calculate_order_totals(
         &priced,
         pkg_fee,
         delivery_fee_minor,
@@ -241,6 +318,19 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
         settings.tax_bps,
         coupon.as_ref(),
     );
+    let applied_coupon = if let Some((offer_code, offer_disc)) = rest_offer {
+        totals.discount_minor = offer_disc;
+        totals.total_minor = (totals.subtotal_minor
+            + totals.restaurant_charges_minor
+            + totals.delivery_fee_minor
+            + totals.platform_fee_minor
+            + totals.tax_minor
+            - totals.discount_minor)
+            .max(0);
+        Some(offer_code)
+    } else {
+        coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code)
+    };
 
     json_ok(
         serde_json::json!({
@@ -254,7 +344,7 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
             "discount_minor": totals.discount_minor,
             "total_minor": totals.total_minor,
             "distance_km": distance_km,
-            "applied_coupon": coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code),
+            "applied_coupon": applied_coupon,
             "currency": settings.currency
         }),
         200,
@@ -328,12 +418,26 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     };
 
     let settings = load_platform_settings(&db).await;
-    let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
     let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
     let (delivery_fee_minor, _) = resolve_delivery_fee_minor(&settings, &rest_row, Some(&addr_row));
     let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
-    let totals = calculate_order_totals(
+
+    let rest_offer = resolve_discount_for_restaurant(
+        &db,
+        &body.restaurant_id,
+        &priced,
+        subtotal_preview,
+        body.coupon_code.as_deref(),
+    )
+    .await;
+    let coupon = if rest_offer.is_none() {
+        load_coupon(&db, body.coupon_code.as_deref()).await
+    } else {
+        None
+    };
+
+    let mut totals = calculate_order_totals(
         &priced,
         pkg_fee,
         delivery_fee_minor,
@@ -341,6 +445,19 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
         settings.tax_bps,
         coupon.as_ref(),
     );
+    let applied_coupon_code = if let Some((offer_code, offer_disc)) = rest_offer {
+        totals.discount_minor = offer_disc;
+        totals.total_minor = (totals.subtotal_minor
+            + totals.restaurant_charges_minor
+            + totals.delivery_fee_minor
+            + totals.platform_fee_minor
+            + totals.tax_minor
+            - totals.discount_minor)
+            .max(0);
+        offer_code
+    } else {
+        coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code).unwrap_or_default()
+    };
 
     let min_order = val_i64(rest_row.get("min_order_minor")).max(settings.min_order_minor);
     if totals.subtotal_minor < min_order {
@@ -382,7 +499,7 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
         d1_int(totals.discount_minor).into(),
         d1_int(totals.total_minor).into(),
         settings.currency.clone().into(),
-        coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code).unwrap_or_default().into(),
+        applied_coupon_code.into(),
         body.special_instructions.unwrap_or_default().into(),
         now.clone().into(),
     ])?

@@ -1189,3 +1189,225 @@ pub async fn partner_active_riders(req: Request, env: &Env) -> Result<Response> 
         200,
     )
 }
+
+#[derive(Deserialize)]
+pub struct CreateOfferReq {
+    pub code: String,
+    pub title: String,
+    pub scope: String, // "ORDER" | "ITEM"
+    pub menu_item_id: Option<String>,
+    pub discount_type: String, // "PERCENT" | "FIXED"
+    pub discount_value: i64,   // 1..100 for PERCENT, paise for FIXED
+    pub min_order_minor: Option<i64>,
+    pub max_discount_minor: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct ToggleOfferReq {
+    pub is_active: bool,
+}
+
+/// Public endpoint: returns ONLY active offers belonging to the specified restaurant.
+pub async fn list_public_restaurant_offers(_req: Request, env: &Env, restaurant_id: &str) -> Result<Response> {
+    let db = get_d1(env)?;
+    let res = db
+        .prepare(
+            "SELECT id, restaurant_id, code, title, scope, menu_item_id, menu_item_name,
+                    discount_type, discount_value, min_order_minor, max_discount_minor, is_active, created_at
+             FROM restaurant_offers
+             WHERE restaurant_id = ?1 AND is_active = 1
+             ORDER BY created_at DESC"
+        )
+        .bind(&[restaurant_id.into()])?
+        .all()
+        .await?;
+    json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+}
+
+pub async fn partner_list_offers(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::RestaurantOwner, UserRole::RestaurantStaff]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rest_id) = user.restaurant_id else {
+        return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+    };
+    let db = get_d1(env)?;
+    let res = db
+        .prepare(
+            "SELECT id, restaurant_id, code, title, scope, menu_item_id, menu_item_name,
+                    discount_type, discount_value, min_order_minor, max_discount_minor, is_active, created_at
+             FROM restaurant_offers
+             WHERE restaurant_id = ?1
+             ORDER BY created_at DESC"
+        )
+        .bind(&[rest_id.into()])?
+        .all()
+        .await?;
+    json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+}
+
+pub async fn partner_create_offer(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::RestaurantOwner, UserRole::RestaurantStaff]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rest_id) = user.restaurant_id else {
+        return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+    };
+    let body: CreateOfferReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid offer payload"),
+    };
+
+    let code = body.code.trim().to_uppercase().replace(' ', "");
+    let title = body.title.trim().to_string();
+    let scope = body.scope.trim().to_uppercase();
+    let discount_type = body.discount_type.trim().to_uppercase();
+
+    if code.len() < 3 || code.len() > 24 {
+        return json_err(400, "VALIDATION_ERROR", "Offer code must be 3–24 characters");
+    }
+    if title.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "Offer title is required");
+    }
+    if scope != "ORDER" && scope != "ITEM" {
+        return json_err(400, "VALIDATION_ERROR", "Offer scope must be ORDER or ITEM");
+    }
+    if discount_type != "PERCENT" && discount_type != "FIXED" {
+        return json_err(400, "VALIDATION_ERROR", "Discount type must be PERCENT or FIXED");
+    }
+    if discount_type == "PERCENT" && (body.discount_value <= 0 || body.discount_value > 100) {
+        return json_err(400, "VALIDATION_ERROR", "Percentage discount must be between 1 and 100");
+    }
+    if discount_type == "FIXED" && body.discount_value <= 0 {
+        return json_err(400, "VALIDATION_ERROR", "Rupee discount must be greater than 0");
+    }
+
+    let db = get_d1(env)?;
+    let mut item_id_opt: Option<String> = None;
+    let mut item_name_opt: Option<String> = None;
+    if scope == "ITEM" {
+        let Some(mid) = body.menu_item_id.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return json_err(400, "VALIDATION_ERROR", "Please select a menu item for an item offer");
+        };
+        let item_row = db
+            .prepare("SELECT id, name FROM menu_items WHERE id = ?1 AND restaurant_id = ?2 LIMIT 1")
+            .bind(&[mid.into(), rest_id.clone().into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?;
+        let Some(ir) = item_row else {
+            return json_err(404, "ITEM_NOT_FOUND", "Selected menu item does not belong to your restaurant");
+        };
+        item_id_opt = Some(val_str(ir.get("id")));
+        item_name_opt = Some(val_str(ir.get("name")));
+    }
+
+    let id = new_id("off");
+    let now = now_utc();
+    let min_order = body.min_order_minor.unwrap_or(0).max(0);
+    let max_disc = body.max_discount_minor.filter(|v| *v > 0);
+
+    let insert_res = db
+        .prepare(
+            "INSERT INTO restaurant_offers (id, restaurant_id, code, title, scope, menu_item_id, menu_item_name, discount_type, discount_value, min_order_minor, max_discount_minor, is_active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?12)"
+        )
+        .bind(&[
+            id.clone().into(),
+            rest_id.into(),
+            code.clone().into(),
+            title.clone().into(),
+            scope.clone().into(),
+            crate::utils::d1_opt_str(item_id_opt.as_deref()),
+            crate::utils::d1_opt_str(item_name_opt.as_deref()),
+            discount_type.clone().into(),
+            d1_int(body.discount_value).into(),
+            d1_int(min_order).into(),
+            match max_disc {
+                Some(v) => d1_int(v).into(),
+                None => wasm_bindgen::JsValue::NULL,
+            },
+            now.into(),
+        ])?
+        .run()
+        .await;
+
+    if let Err(e) = insert_res {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") {
+            return json_err(409, "DUPLICATE_CODE", "An offer with this code already exists for your restaurant");
+        }
+        return json_err(500, "DB_ERROR", &msg);
+    }
+
+    json_ok(
+        serde_json::json!({
+            "id": id,
+            "code": code,
+            "title": title,
+            "scope": scope,
+            "menu_item_id": item_id_opt,
+            "menu_item_name": item_name_opt,
+            "discount_type": discount_type,
+            "discount_value": body.discount_value,
+            "min_order_minor": min_order,
+            "max_discount_minor": max_disc,
+            "is_active": 1,
+        }),
+        201,
+    )
+}
+
+pub async fn partner_toggle_offer(mut req: Request, env: &Env, offer_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::RestaurantOwner, UserRole::RestaurantStaff]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rest_id) = user.restaurant_id else {
+        return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+    };
+    let body: ToggleOfferReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid toggle payload"),
+    };
+    let db = get_d1(env)?;
+    db.prepare("UPDATE restaurant_offers SET is_active = ?1, updated_at = ?2 WHERE id = ?3 AND restaurant_id = ?4")
+        .bind(&[
+            d1_int(if body.is_active { 1 } else { 0 }).into(),
+            now_utc().into(),
+            offer_id.into(),
+            rest_id.into(),
+        ])?
+        .run()
+        .await?;
+    json_ok(serde_json::json!({ "id": offer_id, "is_active": body.is_active }), 200)
+}
+
+pub async fn partner_delete_offer(req: Request, env: &Env, offer_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::RestaurantOwner, UserRole::RestaurantStaff]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rest_id) = user.restaurant_id else {
+        return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+    };
+    let db = get_d1(env)?;
+    db.prepare("DELETE FROM restaurant_offers WHERE id = ?1 AND restaurant_id = ?2")
+        .bind(&[offer_id.into(), rest_id.into()])?
+        .run()
+        .await?;
+    json_ok(serde_json::json!({ "deleted": true, "id": offer_id }), 200)
+}

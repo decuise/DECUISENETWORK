@@ -23,6 +23,31 @@ export const CartAndCheckoutPage: React.FC = () => {
   const [error, setError] = useState('');
   const [placing, setPlacing] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [restaurantOffers, setRestaurantOffers] = useState<
+    Array<{
+      id: string;
+      code: string;
+      title: string;
+      scope: 'ORDER' | 'ITEM';
+      menu_item_id?: string | null;
+      menu_item_name?: string | null;
+      discount_type: 'PERCENT' | 'FIXED';
+      discount_value: number;
+      min_order_minor: number;
+      max_discount_minor?: number | null;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (!restaurantId) {
+      setRestaurantOffers([]);
+      return;
+    }
+    apiClient
+      .get<typeof restaurantOffers>(`/api/v1/restaurants/${restaurantId}/offers`)
+      .then((res) => setRestaurantOffers(res.data ?? []))
+      .catch(() => setRestaurantOffers([]));
+  }, [restaurantId]);
   const idempotencyRef = useRef<string>(
     typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `ord_${Date.now()}`
   );
@@ -491,6 +516,80 @@ export const CartAndCheckoutPage: React.FC = () => {
             )}
           </div>
 
+          {/* My Offer Zone — shows ONLY offers created by the restaurant in this cart */}
+          {restaurantOffers.length > 0 && (
+            <div className="rounded-xl bg-surface border border-brand-orange/30 p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[18px] text-brand-orange">local_offer</span>
+                  <span className="font-label text-label-md font-bold text-brand-dark">My Offer Zone</span>
+                </div>
+                <span className="font-label text-[11px] text-muted-text">
+                  {restaurantOffers.length} offer{restaurantOffers.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="flex flex-col gap-2">
+                {restaurantOffers.map((offer) => {
+                  const isApplied =
+                    appliedCoupon?.toUpperCase() === offer.code.toUpperCase() &&
+                    (totals?.discount_minor ?? 0) > 0;
+                  const badge =
+                    offer.discount_type === 'PERCENT'
+                      ? `${offer.discount_value}% OFF`
+                      : `${formatMoney(offer.discount_value)} OFF`;
+                  return (
+                    <div
+                      key={offer.id}
+                      className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2.5 transition-colors ${
+                        isApplied
+                          ? 'border-success bg-success/5'
+                          : 'border-brand-light bg-surface-subtle/60'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded bg-orange-tint text-brand-orange font-mono text-[10px] font-bold">
+                            {badge}
+                          </span>
+                          <span className="font-label text-[12px] font-semibold text-brand-dark truncate">
+                            {offer.title}
+                          </span>
+                        </div>
+                        <div className="font-body text-[11px] text-muted-text mt-0.5 truncate">
+                          <span className="font-mono font-semibold text-brand-dark">{offer.code}</span>
+                          {' • '}
+                          {offer.scope === 'ITEM'
+                            ? `On ${offer.menu_item_name || 'item'}`
+                            : 'Whole order'}
+                          {offer.min_order_minor > 0 ? ` • Min ${formatMoney(offer.min_order_minor)}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isApplied) {
+                            setAppliedCoupon(undefined);
+                            setCouponCode('');
+                          } else {
+                            setCouponCode(offer.code);
+                            setAppliedCoupon(offer.code);
+                          }
+                        }}
+                        className={`px-3 py-1 rounded-full font-label text-[11px] font-bold shrink-0 transition-colors ${
+                          isApplied
+                            ? 'bg-success text-white'
+                            : 'bg-brand-orange hover:bg-orange-hover text-white'
+                        }`}
+                      >
+                        {isApplied ? 'Applied ✓' : 'Apply'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block font-label text-label-md text-brand-dark mb-1.5">Delivery Instructions</label>
             <textarea
@@ -510,7 +609,7 @@ export const CartAndCheckoutPage: React.FC = () => {
               <div className="flex justify-between"><span>Platform Fee</span><span>{formatMoney(totals.platform_fee_minor)}</span></div>
               <div className="flex justify-between"><span>Taxes</span><span>{formatMoney(totals.tax_minor)}</span></div>
               {totals.discount_minor > 0 && (
-                <div className="flex justify-between text-success"><span>Discount</span><span>-{formatMoney(totals.discount_minor)}</span></div>
+                <div className="flex justify-between text-success"><span>Discount (on items)</span><span>-{formatMoney(totals.discount_minor)}</span></div>
               )}
               <div className="flex justify-between font-headline text-headline-sm text-brand-dark pt-2 border-t border-brand-light">
                 <span>Total Payable</span><span>{formatMoney(totals.total_minor)}</span>

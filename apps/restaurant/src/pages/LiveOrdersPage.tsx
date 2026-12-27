@@ -555,6 +555,8 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                 const visibleItems = items.slice(0, 3);
                 const extraItems = Math.max(0, items.length - visibleItems.length);
                 const paymentLabel = o.payment_method ? o.payment_method.replace(/_/g, ' ') : '';
+                const discountMinor = Math.max(0, o.discount_minor || 0);
+                const netOrderMinor = Math.max(0, o.subtotal_minor - discountMinor);
 
                 return (
                   <div
@@ -610,11 +612,17 @@ export const PartnerLiveOrdersPage: React.FC = () => {
 
                         <div className="text-right shrink-0">
                           <div className="font-display text-[18px] leading-tight font-bold text-brand-dark tabular-nums">
-                            {formatMoney(o.subtotal_minor)}
+                            {formatMoney(netOrderMinor)}
                           </div>
-                          <div className="font-body text-[11px] text-muted-text">
-                            {itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'}` : 'Order Price'}
-                          </div>
+                          {discountMinor > 0 ? (
+                            <div className="font-body text-[11px] text-success font-medium tabular-nums">
+                              {formatMoney(o.subtotal_minor)} − {formatMoney(discountMinor)}
+                            </div>
+                          ) : (
+                            <div className="font-body text-[11px] text-muted-text">
+                              {itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'}` : 'Order Price'}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -647,6 +655,16 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                             >
                               +{extraItems} more item{extraItems === 1 ? '' : 's'} — view all
                             </button>
+                          )}
+                          {discountMinor > 0 && (
+                            <div className="flex items-center justify-between gap-3 pt-1.5 mt-0.5 border-t border-dashed border-brand-light text-[12px] text-success font-semibold">
+                              <span className="truncate">
+                                Offer Applied{o.coupon_code ? ` (${o.coupon_code})` : ''}
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0">
+                                −{formatMoney(discountMinor)}
+                              </span>
+                            </div>
                           )}
                         </div>
                       )}
@@ -886,9 +904,23 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                   ))}
                 </div>
               )}
+              {selectedOrder.discount_minor > 0 && (
+                <>
+                  <div className="flex items-center justify-between pt-3 mt-2 border-t border-brand-light text-body-sm text-muted-text">
+                    <span>Item Subtotal</span>
+                    <span className="font-mono tabular-nums">{formatMoney(selectedOrder.subtotal_minor)}</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 text-body-sm text-success font-semibold">
+                    <span>Offer Discount{selectedOrder.coupon_code ? ` (${selectedOrder.coupon_code})` : ''}</span>
+                    <span className="font-mono tabular-nums">−{formatMoney(selectedOrder.discount_minor)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex items-center justify-between pt-3 mt-2 border-t border-brand-light font-headline text-title-md text-brand-dark">
                 <span>Order Price</span>
-                <span className="tabular-nums">{formatMoney(selectedOrder.subtotal_minor)}</span>
+                <span className="tabular-nums">
+                  {formatMoney(Math.max(0, selectedOrder.subtotal_minor - (selectedOrder.discount_minor || 0)))}
+                </span>
               </div>
             </div>
 
