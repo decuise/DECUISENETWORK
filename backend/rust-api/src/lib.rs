@@ -72,6 +72,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/menu/search", |req, ctx| async move { routes::restaurants::search_food_items(req, &ctx.env).await })
         // Partner Restaurant Portal
         .get_async("/api/v1/partner/dashboard", |req, ctx| async move { routes::restaurants::partner_dashboard(req, &ctx.env).await })
+        .get_async("/api/v1/partner/active-riders", |req, ctx| async move { routes::restaurants::partner_active_riders(req, &ctx.env).await })
         .post_async("/api/v1/partner/orders/:id/status", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::restaurants::partner_update_order_status(req, &ctx.env, id).await

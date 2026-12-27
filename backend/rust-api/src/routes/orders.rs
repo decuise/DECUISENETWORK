@@ -534,6 +534,7 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
     let order = db
         .prepare(
             "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
+                    r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
                     cu.full_name as customer_name, cu.phone as customer_phone,
                     ru.full_name as rider_name, ru.phone as rider_phone
              FROM orders o
@@ -597,7 +598,48 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
         .await?
         .results::<HashMap<String, serde_json::Value>>()?;
 
+    let mut latest_tracking = db
+        .prepare(
+            "SELECT latitude, longitude, recorded_at
+             FROM delivery_tracking
+             WHERE order_id = ?1
+             ORDER BY recorded_at DESC
+             LIMIT 1",
+        )
+        .bind(&[order_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    // Fallback: if this order has no GPS ping yet, show the assigned rider's most recent location
+    if latest_tracking.is_none() {
+        let assigned_rider_id = val_str(order_row.get("rider_id"));
+        if !assigned_rider_id.is_empty() {
+            latest_tracking = db
+                .prepare(
+                    "SELECT latitude, longitude, recorded_at
+                     FROM delivery_tracking
+                     WHERE rider_id = ?1
+                     ORDER BY recorded_at DESC
+                     LIMIT 1",
+                )
+                .bind(&[assigned_rider_id.into()])?
+                .first::<HashMap<String, serde_json::Value>>(None)
+                .await?;
+        }
+    }
+
     let mut result = order_row;
+    if let Some(trk) = latest_tracking {
+        if let Some(lat) = trk.get("latitude").cloned() {
+            result.insert("rider_latitude".to_string(), lat);
+        }
+        if let Some(lng) = trk.get("longitude").cloned() {
+            result.insert("rider_longitude".to_string(), lng);
+        }
+        if let Some(at) = trk.get("recorded_at").cloned() {
+            result.insert("rider_location_updated_at".to_string(), at);
+        }
+    }
     result.insert("items".to_string(), serde_json::to_value(items_with_addons).unwrap_or_default());
     result.insert("status_history".to_string(), serde_json::to_value(history).unwrap_or_default());
     json_ok(result, 200)

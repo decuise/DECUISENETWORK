@@ -559,150 +559,139 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                 return (
                   <div
                     key={o.id}
-                    className={`p-4 md:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 transition-colors ${
+                    className={`p-4 md:p-5 flex flex-col gap-3 transition-colors ${
                       o.status === 'PENDING'
                         ? 'bg-orange-tint/40 hover:bg-orange-tint/60'
                         : 'hover:bg-surface-subtle/60'
                     }`}
                   >
-                    {/* Order Header + Info */}
-                    <div className="flex flex-col lg:flex-row lg:items-center gap-3 lg:gap-4 min-w-0 flex-1">
-                      {/* Row 1 (mobile): Order # & Time on left, Status Pill on right */}
-                      <div className="flex items-start justify-between gap-2 lg:contents">
-                        <div className="lg:w-[132px] lg:shrink-0 min-w-0">
-                          <div className="font-mono text-mono-sm font-bold text-brand-dark">
-                            {o.order_number}
-                          </div>
-                          <div className="font-body text-[11px] text-muted-text mt-0.5">
-                            {new Date(o.created_at).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                            {itemCount > 0 ? ` • ${itemCount} item${itemCount === 1 ? '' : 's'}` : ''}
-                          </div>
+                    {/* Header Row: Order # & Time on left, Status Pill on right */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-mono text-mono-sm font-bold text-brand-dark">
+                          {o.order_number}
                         </div>
-
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-label text-[11px] font-semibold whitespace-nowrap shrink-0 ${meta.pillClass}`}
-                        >
-                          <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-                            {meta.icon}
-                          </span>
-                          <span>{meta.label}</span>
-                        </span>
-                      </div>
-
-                      {/* Row 2 (mobile full-width card): Customer, Total, Payment & Items */}
-                      <div className="min-w-0 flex-1 rounded-xl bg-brand-white/90 border border-brand-light/70 p-3 lg:p-0 lg:bg-transparent lg:border-0">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-9 h-9 rounded-full bg-orange-tint border border-brand-light text-brand-orange inline-flex items-center justify-center shrink-0">
-                              <span className="material-symbols-outlined text-[18px]">person</span>
-                            </span>
-                            <div className="min-w-0">
-                              <div className="font-label text-label-md text-brand-dark font-semibold truncate">
-                                {o.customer_name || 'Customer Order'}
-                              </div>
-                              <div className="font-body text-[11px] text-muted-text truncate">
-                                {paymentLabel ? `${paymentLabel}` : 'Order'}
-                                {o.payment_status ? ` • ${o.payment_status}` : ''}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <div className="font-display text-[17px] leading-tight font-bold text-brand-dark tabular-nums">
-                              {formatMoney(o.total_minor)}
-                            </div>
-                            <div className="font-body text-[11px] text-muted-text">
-                              {itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'}` : 'Total'}
-                            </div>
-                          </div>
+                        <div className="font-body text-[11px] text-muted-text mt-0.5">
+                          {new Date(o.created_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                          {itemCount > 0 ? ` • ${itemCount} item${itemCount === 1 ? '' : 's'}` : ''}
                         </div>
-
-                        {visibleItems.length > 0 && (
-                          <div className="mt-2.5 pt-2.5 border-t border-brand-light/70 flex flex-col gap-1.5">
-                            <div className="font-label text-[10px] font-bold uppercase tracking-wide text-muted-text">
-                              Order Items
-                            </div>
-                            {visibleItems.map((it) => (
-                              <div
-                                key={it.id}
-                                className="flex items-center justify-between gap-2 text-body-sm"
-                              >
-                                <span className="text-brand-dark truncate flex items-center gap-1.5 min-w-0">
-                                  <span className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 rounded-md bg-orange-tint text-brand-orange font-mono text-[11px] font-bold shrink-0">
-                                    {it.quantity}&times;
-                                  </span>
-                                  <span className="truncate font-medium">{it.item_name}</span>
-                                </span>
-                                <span className="font-mono text-[12px] text-brand-dark font-semibold tabular-nums shrink-0">
-                                  {formatMoney(it.total_price_minor)}
-                                </span>
-                              </div>
-                            ))}
-                            {extraItems > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => void openDetails(o)}
-                                className="text-left font-label text-[11px] font-semibold text-brand-orange hover:underline"
-                              >
-                                +{extraItems} more item{extraItems === 1 ? '' : 's'} — view all
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {(o.delivery_address_snapshot || o.customer_phone || o.special_instructions) && (
-                          <div className="mt-2.5 pt-2.5 border-t border-brand-light/70 flex flex-col gap-1 text-[11px] text-muted-text">
-                            {o.delivery_address_snapshot && (
-                              <div className="flex items-start gap-1.5 min-w-0">
-                                <span className="material-symbols-outlined text-[14px] text-brand-orange shrink-0 mt-0.5">
-                                  location_on
-                                </span>
-                                <span className="line-clamp-2 text-brand-dark/80">
-                                  {o.delivery_address_snapshot}
-                                </span>
-                              </div>
-                            )}
-                            {o.customer_phone && (
-                              <div className="flex items-center gap-1.5">
-                                <span className="material-symbols-outlined text-[14px] text-muted-text shrink-0">
-                                  call
-                                </span>
-                                <span className="font-mono text-brand-dark/80">{o.customer_phone}</span>
-                              </div>
-                            )}
-                            {o.special_instructions && (
-                              <div className="flex items-start gap-1.5 text-brand-orange bg-orange-tint/60 rounded-lg px-2 py-1 mt-0.5">
-                                <span className="material-symbols-outlined text-[14px] shrink-0 mt-0.5">
-                                  sticky_note_2
-                                </span>
-                                <span className="line-clamp-2">{o.special_instructions}</span>
-                              </div>
-                            )}
-                          </div>
-                        )}
                       </div>
 
-                      <div className="hidden xl:flex flex-col items-start min-w-[105px] shrink-0">
-                        <span className="font-label text-[11px] text-brand-dark inline-flex items-center gap-1">
-                          <span className="material-symbols-outlined text-[14px] text-muted-text">schedule</span>
-                          {o.status === 'PREPARING' ? `${avgPrepMin} min` : meta.label}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-label text-[11px] font-semibold whitespace-nowrap shrink-0 ${meta.pillClass}`}
+                      >
+                        <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                          {meta.icon}
                         </span>
-                        <span className="font-body text-[11px] text-muted-text">{meta.subLabel}</span>
-                      </div>
+                        <span>{meta.label}</span>
+                      </span>
                     </div>
 
-                    {/* Right / Bottom: Direct Accept / Reject / Update Actions */}
-                    <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap shrink-0">
+                    {/* Full-Width Order Info Card (Customer, Total, Items, Delivery Info) */}
+                    <div className="w-full min-w-0 rounded-xl bg-brand-white/95 border border-brand-light/70 p-3.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-9 h-9 rounded-full bg-orange-tint border border-brand-light text-brand-orange inline-flex items-center justify-center shrink-0">
+                            <span className="material-symbols-outlined text-[18px]">person</span>
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-label text-label-md text-brand-dark font-semibold truncate">
+                              {o.customer_name || 'Customer Order'}
+                            </div>
+                            <div className="font-body text-[11px] text-muted-text truncate">
+                              {paymentLabel ? `${paymentLabel}` : 'Order'}
+                              {o.payment_status ? ` • ${o.payment_status}` : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="font-display text-[18px] leading-tight font-bold text-brand-dark tabular-nums">
+                            {formatMoney(o.subtotal_minor)}
+                          </div>
+                          <div className="font-body text-[11px] text-muted-text">
+                            {itemCount > 0 ? `${itemCount} item${itemCount === 1 ? '' : 's'}` : 'Order Price'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {visibleItems.length > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-brand-light/70 flex flex-col gap-1.5">
+                          <div className="font-label text-[10px] font-bold uppercase tracking-wide text-muted-text">
+                            Order Items
+                          </div>
+                          {visibleItems.map((it) => (
+                            <div
+                              key={it.id}
+                              className="flex items-center justify-between gap-3 text-body-sm"
+                            >
+                              <span className="text-brand-dark truncate flex items-center gap-2 min-w-0">
+                                <span className="inline-flex items-center justify-center min-w-[26px] h-5 px-1.5 rounded-md bg-orange-tint text-brand-orange font-mono text-[11px] font-bold shrink-0">
+                                  {it.quantity}&times;
+                                </span>
+                                <span className="truncate font-medium">{it.item_name}</span>
+                              </span>
+                              <span className="font-mono text-[12px] text-brand-dark font-semibold tabular-nums shrink-0">
+                                {formatMoney(it.total_price_minor)}
+                              </span>
+                            </div>
+                          ))}
+                          {extraItems > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void openDetails(o)}
+                              className="text-left font-label text-[11px] font-semibold text-brand-orange hover:underline"
+                            >
+                              +{extraItems} more item{extraItems === 1 ? '' : 's'} — view all
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {(o.delivery_address_snapshot || o.customer_phone || o.special_instructions) && (
+                        <div className="mt-3 pt-2.5 border-t border-brand-light/70 flex flex-col gap-1.5 text-[12px] text-muted-text">
+                          {o.delivery_address_snapshot && (
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <span className="material-symbols-outlined text-[15px] text-brand-orange shrink-0 mt-0.5">
+                                location_on
+                              </span>
+                              <span className="line-clamp-2 text-brand-dark/80">
+                                {o.delivery_address_snapshot}
+                              </span>
+                            </div>
+                          )}
+                          {o.customer_phone && (
+                            <div className="flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-[15px] text-muted-text shrink-0">
+                                call
+                              </span>
+                              <span className="font-mono text-brand-dark/80">{o.customer_phone}</span>
+                            </div>
+                          )}
+                          {o.special_instructions && (
+                            <div className="flex items-start gap-1.5 text-brand-orange bg-orange-tint/60 rounded-lg px-2.5 py-1.5 mt-0.5">
+                              <span className="material-symbols-outlined text-[15px] shrink-0 mt-0.5">
+                                sticky_note_2
+                              </span>
+                              <span className="line-clamp-2">{o.special_instructions}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Action Row: balanced on mobile, cleanly right-aligned on laptop */}
+                    <div className="flex items-center sm:justify-end gap-2 flex-wrap">
                       {o.status === 'PENDING' && (
                         <>
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => openAcceptModal(o)}
-                            className="flex-1 lg:flex-none px-4 py-2.5 lg:py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
+                            className="flex-1 sm:flex-none px-5 py-2.5 sm:py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
                           >
                             {isBusy ? 'Updating...' : 'Accept Order'}
                           </button>
@@ -710,7 +699,7 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                             type="button"
                             disabled={isBusy}
                             onClick={() => openRejectModal(o)}
-                            className="px-4 py-2.5 lg:py-2 rounded-full bg-error/10 hover:bg-error hover:text-white text-error font-label text-label-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap"
+                            className="px-4 py-2.5 sm:py-2 rounded-full bg-error/10 hover:bg-error hover:text-white text-error font-label text-label-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap"
                           >
                             Reject
                           </button>
@@ -722,7 +711,7 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                           type="button"
                           disabled={isBusy}
                           onClick={() => void transitionOrder(o.id, 'PREPARING')}
-                          className="flex-1 lg:flex-none px-4 py-2.5 lg:py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
+                          className="flex-1 sm:flex-none px-5 py-2.5 sm:py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
                         >
                           {isBusy ? 'Updating...' : 'Start Preparing'}
                         </button>
@@ -733,7 +722,7 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                           type="button"
                           disabled={isBusy}
                           onClick={() => void transitionOrder(o.id, 'READY_FOR_PICKUP')}
-                          className="flex-1 lg:flex-none px-4 py-2.5 lg:py-2 rounded-full bg-success hover:opacity-95 text-on-success font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
+                          className="flex-1 sm:flex-none px-5 py-2.5 sm:py-2 rounded-full bg-success hover:opacity-95 text-on-success font-label text-label-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap"
                         >
                           {isBusy ? 'Updating...' : 'Mark Ready'}
                         </button>
@@ -742,7 +731,7 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void openDetails(o)}
-                        className="px-4 py-2.5 lg:py-2 rounded-full bg-orange-tint/80 hover:bg-orange-tint text-brand-dark font-label text-label-sm font-medium border border-brand-light transition-colors whitespace-nowrap"
+                        className="px-4 py-2.5 sm:py-2 rounded-full bg-orange-tint/80 hover:bg-orange-tint text-brand-dark font-label text-label-sm font-medium border border-brand-light transition-colors whitespace-nowrap"
                       >
                         View Details
                       </button>
@@ -898,8 +887,8 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                 </div>
               )}
               <div className="flex items-center justify-between pt-3 mt-2 border-t border-brand-light font-headline text-title-md text-brand-dark">
-                <span>Total</span>
-                <span className="tabular-nums">{formatMoney(selectedOrder.total_minor)}</span>
+                <span>Order Price</span>
+                <span className="tabular-nums">{formatMoney(selectedOrder.subtotal_minor)}</span>
               </div>
             </div>
 

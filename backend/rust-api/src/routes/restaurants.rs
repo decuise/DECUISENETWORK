@@ -1141,3 +1141,51 @@ pub async fn partner_commission_summary(req: Request, env: &Env) -> Result<Respo
         200,
     )
 }
+
+/// Returns all currently active (ONLINE or ON_DELIVERY) approved riders with their
+/// latest recorded GPS coordinates for the Partner portal's live "Active Riders" map.
+pub async fn partner_active_riders(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::RestaurantOwner, UserRole::RestaurantStaff]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rest_id) = user.restaurant_id else {
+        return json_err(403, "NO_RESTAURANT", "No restaurant assigned");
+    };
+
+    let db = get_d1(env)?;
+    let restaurant = db
+        .prepare("SELECT id, name, address_line1, latitude, longitude FROM restaurants WHERE id = ?1 LIMIT 1")
+        .bind(&[rest_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    let riders = db
+        .prepare(
+            "SELECT r.id, u.full_name, u.phone, r.availability, r.rating_avg, r.total_deliveries,
+                    (SELECT dt.latitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) as latitude,
+                    (SELECT dt.longitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) as longitude,
+                    (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) as last_seen_at,
+                    (SELECT o.order_number FROM orders o WHERE o.rider_id = r.id AND o.status IN ('RIDER_ASSIGNED','PICKED_UP','OUT_FOR_DELIVERY') ORDER BY o.updated_at DESC LIMIT 1) as active_order_number
+             FROM riders r
+             JOIN users u ON r.user_id = u.id
+             WHERE r.status = 'ACTIVE'
+               AND r.approval_status = 'APPROVED'
+               AND r.availability IN ('ONLINE', 'ON_DELIVERY')
+             ORDER BY CASE WHEN r.availability = 'ONLINE' THEN 0 ELSE 1 END, u.full_name ASC"
+        )
+        .all()
+        .await?
+        .results::<HashMap<String, serde_json::Value>>()?;
+
+    json_ok(
+        serde_json::json!({
+            "restaurant": restaurant,
+            "riders": riders,
+        }),
+        200,
+    )
+}

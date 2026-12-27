@@ -120,7 +120,7 @@ export const RiderDashboardPage: React.FC = () => {
   const [riderCoords, setRiderCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'sharing' | 'denied' | 'error'>('idle');
   const [lastPingAt, setLastPingAt] = useState<string | null>(null);
-  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]); // stores assignment_id (or order.id fallback)
   const lastSentRef = useRef<number>(0);
 
   // Grab rider's current GPS once on load so pickup distances show immediately on incoming requests
@@ -143,7 +143,7 @@ export const RiderDashboardPage: React.FC = () => {
   };
 
   const hasIncomingOrders = Boolean(
-    data?.available_orders?.some((o) => !dismissedIds.includes(o.id))
+    data?.available_orders?.some((o) => !dismissedIds.includes(o.assignment_id || o.id))
   );
   const { blocked: soundBlocked, enableSound } = useOrderAlertSound(hasIncomingOrders);
 
@@ -158,12 +158,29 @@ export const RiderDashboardPage: React.FC = () => {
     .map((o) => o.id)
     .join(',');
 
-  const sendLocationPing = async (lat: number, lng: number, force = false) => {
+  const lastPingAccuracyRef = useRef<number>(Infinity);
+
+  const sendLocationPing = async (lat: number, lng: number, force = false, accuracy?: number) => {
     const activeIds = activeOrderIdsKey ? activeOrderIdsKey.split(',') : [];
     if (activeIds.length === 0) return;
+
+    // Ignore coarse IP-based desktop browser geolocation (e.g., > 2 km accuracy)
+    // when we already have a reasonably accurate GPS fix so the rider pin never jumps cities.
+    if (
+      typeof accuracy === 'number' &&
+      Number.isFinite(accuracy) &&
+      accuracy > 2000 &&
+      lastPingAccuracyRef.current <= 2000
+    ) {
+      return;
+    }
+
     const now = Date.now();
     if (!force && now - lastSentRef.current < 5000) return;
     lastSentRef.current = now;
+    if (typeof accuracy === 'number' && Number.isFinite(accuracy)) {
+      lastPingAccuracyRef.current = accuracy;
+    }
     setRiderCoords({ lat, lng });
     try {
       await Promise.all(
@@ -193,17 +210,36 @@ export const RiderDashboardPage: React.FC = () => {
       return;
     }
     setGpsStatus('sharing');
+    // Immediately grab an initial GPS fix so customer tracking shows the rider right away
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void sendLocationPing(pos.coords.latitude, pos.coords.longitude, true, pos.coords.accuracy);
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+    );
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        void sendLocationPing(pos.coords.latitude, pos.coords.longitude);
+        void sendLocationPing(pos.coords.latitude, pos.coords.longitude, false, pos.coords.accuracy);
       },
       (err) => {
         setGpsStatus(err.code === err.PERMISSION_DENIED ? 'denied' : 'error');
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
     );
+    // Heartbeat ping every 8s in case the rider is stationary and watchPosition doesn't fire
+    const heartbeat = window.setInterval(() => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          void sendLocationPing(pos.coords.latitude, pos.coords.longitude, false, pos.coords.accuracy);
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 8000, timeout: 10000 }
+      );
+    }, 8000);
     return () => {
       navigator.geolocation.clearWatch(watchId);
+      window.clearInterval(heartbeat);
     };
   }, [activeOrderIdsKey]);
 
@@ -213,7 +249,7 @@ export const RiderDashboardPage: React.FC = () => {
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => void sendLocationPing(pos.coords.latitude, pos.coords.longitude, true),
+      (pos) => void sendLocationPing(pos.coords.latitude, pos.coords.longitude, true, pos.coords.accuracy),
       (err) => setGpsStatus(err.code === err.PERMISSION_DENIED ? 'denied' : 'error'),
       { enableHighAccuracy: true, timeout: 10000 }
     );
@@ -232,6 +268,21 @@ export const RiderDashboardPage: React.FC = () => {
     setError('');
     try {
       await apiClient.post(`/api/v1/riders/deliveries/${orderId}/accept`);
+      // Send an immediate GPS ping right after accepting so customer map shows rider instantly
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            setRiderCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+            void apiClient.post('/api/v1/riders/location', {
+              order_id: orderId,
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+            });
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+        );
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to claim delivery');
@@ -239,16 +290,29 @@ export const RiderDashboardPage: React.FC = () => {
     }
   };
 
-  const rejectOrder = async (orderId: string) => {
+  const rejectOrder = async (orderId: string, assignmentKey?: string) => {
     setError('');
-    setDismissedIds((prev) => (prev.includes(orderId) ? prev : [...prev, orderId]));
+    const key = assignmentKey || orderId;
+    setDismissedIds((prev) => (prev.includes(key) ? prev : [...prev, key]));
     try {
       await apiClient.post(`/api/v1/riders/deliveries/${orderId}/reject`);
     } catch {
       // ignore if already expired/rotated
     } finally {
       await load();
-      setDismissedIds((prev) => prev.filter((id) => id !== orderId));
+    }
+  };
+
+  const expireOrder = async (orderId: string, assignmentKey?: string) => {
+    const key = assignmentKey || orderId;
+    // Immediately hide the expired card so it never stays stuck at 0s
+    setDismissedIds((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    try {
+      await apiClient.post(`/api/v1/riders/deliveries/${orderId}/reject`);
+    } catch {
+      // ignore if already expired/rotated
+    } finally {
+      await load();
     }
   };
 
@@ -337,7 +401,11 @@ export const RiderDashboardPage: React.FC = () => {
             riderLng={riderCoords?.lng}
             restaurantName={o.restaurant_name || 'Restaurant'}
             restaurantQuery={(o as Order & { restaurant_address?: string }).restaurant_address || o.restaurant_name}
+            restaurantLat={(o as Order & { restaurant_latitude?: number | null }).restaurant_latitude}
+            restaurantLng={(o as Order & { restaurant_longitude?: number | null }).restaurant_longitude}
             dropoffAddress={o.delivery_address_snapshot}
+            dropoffLat={(o as Order & { delivery_latitude?: number | null }).delivery_latitude}
+            dropoffLng={(o as Order & { delivery_longitude?: number | null }).delivery_longitude}
             status={o.status}
           />
 
@@ -397,7 +465,9 @@ export const RiderDashboardPage: React.FC = () => {
       {/* Available Requests */}
       <section className="flex flex-col gap-gutter-sm">
         {(() => {
-          const visibleRequests = data.available_orders.filter((o) => !dismissedIds.includes(o.id));
+          const visibleRequests = data.available_orders.filter(
+            (o) => !dismissedIds.includes(o.assignment_id || o.id)
+          );
           return (
             <>
               <div className="flex items-center justify-between">
@@ -415,16 +485,19 @@ export const RiderDashboardPage: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                visibleRequests.map((o) => (
-                  <AvailableOrderCard
-                    key={o.assignment_id || o.id}
-                    order={o}
-                    riderCoords={riderCoords}
-                    onAccept={(orderId) => void acceptOrder(orderId)}
-                    onDismiss={(orderId) => void rejectOrder(orderId)}
-                    onExpire={() => void load()}
-                  />
-                ))
+                visibleRequests.map((o) => {
+                  const key = o.assignment_id || o.id;
+                  return (
+                    <AvailableOrderCard
+                      key={key}
+                      order={o}
+                      riderCoords={riderCoords}
+                      onAccept={(orderId) => void acceptOrder(orderId)}
+                      onDismiss={(orderId) => void rejectOrder(orderId, key)}
+                      onExpire={(orderId) => void expireOrder(orderId, key)}
+                    />
+                  );
+                })
               )}
             </>
           );

@@ -128,7 +128,7 @@ async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
         // Find each rider's most recent attempt timestamp for this order
         let history = db
             .prepare(
-                "SELECT rider_id, MAX(offered_at) as last_offered_at
+                "SELECT rider_id, MAX(offered_at) as last_offered_at, MAX(COALESCE(responded_at, expires_at)) as last_ended_at
                  FROM rider_assignments
                  WHERE order_id = ?1
                  GROUP BY rider_id",
@@ -139,23 +139,60 @@ async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
             .results::<HashMap<String, serde_json::Value>>()?;
 
         let mut last_offered_map: HashMap<String, String> = HashMap::new();
+        let mut last_ended_map: HashMap<String, String> = HashMap::new();
+        let mut most_recent_rider: Option<(String, String)> = None;
         for h in history {
             let rid = val_str(h.get("rider_id"));
             if !rid.is_empty() {
-                last_offered_map.insert(rid, val_str(h.get("last_offered_at")));
+                let lo = val_str(h.get("last_offered_at"));
+                let le = val_str(h.get("last_ended_at"));
+                last_offered_map.insert(rid.clone(), lo.clone());
+                last_ended_map.insert(rid.clone(), le);
+                if most_recent_rider
+                    .as_ref()
+                    .map(|(_, prev)| lo.as_str() > prev.as_str())
+                    .unwrap_or(true)
+                {
+                    most_recent_rider = Some((rid, lo));
+                }
             }
         }
+        let last_rider_id = most_recent_rider.map(|(rid, _)| rid);
+        let cooldown_cutoff = (chrono::Utc::now() - chrono::Duration::seconds(OFFER_TTL_SECONDS))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
 
-        // Prefer the first ONLINE rider who hasn't been offered this order yet.
-        // If every ONLINE rider already saw/expired/rejected it, pick the one who saw it longest ago.
+        // 1. Prefer the first ONLINE rider who hasn't been offered this order yet.
+        // 2. If every ONLINE rider already saw/expired/rejected it, pick the one who saw it longest ago
+        //    (avoiding offering to the exact same rider back-to-back when other riders exist).
+        // 3. If the same rider is the only online rider, wait for a cooldown before re-offering.
         let target_rider = online_ids
             .iter()
             .find(|rid| !last_offered_map.contains_key(*rid))
             .cloned()
             .or_else(|| {
-                online_ids
-                    .iter()
+                let other_riders: Vec<&String> = if online_ids.len() > 1 {
+                    online_ids
+                        .iter()
+                        .filter(|rid| Some((*rid).as_str()) != last_rider_id.as_deref())
+                        .collect()
+                } else {
+                    online_ids.iter().collect()
+                };
+                other_riders
+                    .into_iter()
                     .min_by_key(|rid| last_offered_map.get(*rid).map(|s| s.as_str()).unwrap_or(""))
+                    .filter(|rid| {
+                        // Enforce cooldown when re-offering to the exact same rider
+                        if Some((*rid).as_str()) == last_rider_id.as_deref() {
+                            last_ended_map
+                                .get(*rid)
+                                .map(|le| le.as_str() <= cooldown_cutoff.as_str())
+                                .unwrap_or(true)
+                        } else {
+                            true
+                        }
+                    })
                     .cloned()
             });
 
@@ -234,7 +271,18 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
     let active_orders = db
         .prepare(
             "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
-                    cu.full_name as customer_name, cu.phone as customer_phone
+                    r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
+                    cu.full_name as customer_name, cu.phone as customer_phone,
+                    (SELECT ua.latitude FROM user_addresses ua
+                     WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
+                     ORDER BY CASE WHEN LOWER(o.delivery_address_snapshot) LIKE '%' || LOWER(COALESCE(ua.line1, '')) || '%' THEN 0 ELSE 1 END,
+                              ua.is_default DESC, ua.updated_at DESC
+                     LIMIT 1) as delivery_latitude,
+                    (SELECT ua.longitude FROM user_addresses ua
+                     WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
+                     ORDER BY CASE WHEN LOWER(o.delivery_address_snapshot) LIKE '%' || LOWER(COALESCE(ua.line1, '')) || '%' THEN 0 ELSE 1 END,
+                              ua.is_default DESC, ua.updated_at DESC
+                     LIMIT 1) as delivery_longitude
              FROM orders o
              JOIN restaurants r ON o.restaurant_id = r.id
              JOIN users cu ON o.customer_id = cu.id

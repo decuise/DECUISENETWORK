@@ -161,11 +161,37 @@ export const OrderTrackingPage: React.FC = () => {
   const [restaurantCoords, setRestaurantCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [defaultPrepMins, setDefaultPrepMins] = useState<number>(25);
 
+  const [riderUpdatedAt, setRiderUpdatedAt] = useState<string | null>(null);
+
   const fetchOrder = async () => {
     if (!id) return;
     try {
-      const res = await apiClient.get<Order>(`/api/v1/orders/${id}`);
-      setOrder(res.data ?? null);
+      const res = await apiClient.get<
+        Order & {
+          rider_latitude?: number | null;
+          rider_longitude?: number | null;
+          rider_location_updated_at?: string | null;
+          restaurant_latitude?: number | null;
+          restaurant_longitude?: number | null;
+        }
+      >(`/api/v1/orders/${id}`);
+      const d = res.data ?? null;
+      setOrder(d);
+      if (d) {
+        const rLat = Number(d.rider_latitude);
+        const rLng = Number(d.rider_longitude);
+        if (Number.isFinite(rLat) && Number.isFinite(rLng) && (rLat !== 0 || rLng !== 0)) {
+          setRiderCoords({ lat: rLat, lng: rLng });
+        }
+        if (d.rider_location_updated_at) {
+          setRiderUpdatedAt(d.rider_location_updated_at);
+        }
+        const restLat = Number(d.restaurant_latitude);
+        const restLng = Number(d.restaurant_longitude);
+        if (Number.isFinite(restLat) && Number.isFinite(restLng) && (restLat !== 0 || restLng !== 0)) {
+          setRestaurantCoords({ lat: restLat, lng: restLng });
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -184,15 +210,21 @@ export const OrderTrackingPage: React.FC = () => {
           const lng = Number((event.payload as { longitude?: number }).longitude);
           if (Number.isFinite(lat) && Number.isFinite(lng)) {
             setRiderCoords({ lat, lng });
+            setRiderUpdatedAt(event.timestamp || new Date().toISOString());
           }
         }
         void fetchOrder();
       },
       onPollFallback: fetchOrder,
-      pollIntervalMs: 7000,
+      pollIntervalMs: 4000,
     });
     rt.start();
-    return () => rt.stop();
+    // Always keep a gentle HTTP refresh active so rider GPS never goes stale if WS misses an event
+    const gpsPoll = window.setInterval(() => void fetchOrder(), 6000);
+    return () => {
+      window.clearInterval(gpsPoll);
+      rt.stop();
+    };
   }, [id]);
 
   // Resolve Customer & Restaurant coordinates for the live route map
@@ -733,6 +765,20 @@ export const OrderTrackingPage: React.FC = () => {
                   <div className="font-headline text-title-sm text-brand-dark truncate">{order.rider_name}</div>
                   {order.rider_phone && (
                     <div className="font-mono text-[12px] text-muted-text">{order.rider_phone}</div>
+                  )}
+                  {!isDelivered && (
+                    <div className="mt-1 inline-flex items-center gap-1.5 font-label text-[11px]">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          riderCoords ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+                        }`}
+                      />
+                      <span className={riderCoords ? 'text-emerald-700 font-semibold' : 'text-muted-text'}>
+                        {riderCoords
+                          ? `Live GPS${riderUpdatedAt ? ` · ${new Date(riderUpdatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`
+                          : 'Waiting for rider location…'}
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>

@@ -85,8 +85,22 @@ export interface RiderRouteMapProps {
   riderLng?: number | null;
   restaurantName: string;
   restaurantQuery?: string;
+  restaurantLat?: number | null;
+  restaurantLng?: number | null;
   dropoffAddress: string;
+  dropoffLat?: number | null;
+  dropoffLng?: number | null;
   status: string;
+}
+
+function isValidCoord(lat?: number | null, lng?: number | null): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    (lat !== 0 || lng !== 0)
+  );
 }
 
 export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
@@ -94,7 +108,11 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
   riderLng,
   restaurantName,
   restaurantQuery,
+  restaurantLat,
+  restaurantLng,
   dropoffAddress,
+  dropoffLat,
+  dropoffLng,
   status,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -105,23 +123,35 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
   const homeMarkerRef = useRef<L.Marker | null>(null);
   const lastRouteKeyRef = useRef('');
 
-  const [restCoords, setRestCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [homeCoords, setHomeCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [restCoords, setRestCoords] = useState<{ lat: number; lng: number } | null>(() =>
+    isValidCoord(restaurantLat, restaurantLng) ? { lat: restaurantLat!, lng: restaurantLng! } : null
+  );
+  const [homeCoords, setHomeCoords] = useState<{ lat: number; lng: number } | null>(() =>
+    isValidCoord(dropoffLat, dropoffLng) ? { lat: dropoffLat!, lng: dropoffLng! } : null
+  );
 
   useEffect(() => {
     let cancelled = false;
     const loadCoords = async () => {
-      const drop = await geocodeAddress(dropoffAddress);
-      if (!cancelled && drop) setHomeCoords(drop);
+      if (isValidCoord(dropoffLat, dropoffLng)) {
+        if (!cancelled) setHomeCoords({ lat: dropoffLat!, lng: dropoffLng! });
+      } else {
+        const drop = await geocodeAddress(dropoffAddress);
+        if (!cancelled && drop) setHomeCoords(drop);
+      }
 
-      const rest = await geocodeAddress(restaurantQuery || restaurantName);
-      if (!cancelled && rest) setRestCoords(rest);
+      if (isValidCoord(restaurantLat, restaurantLng)) {
+        if (!cancelled) setRestCoords({ lat: restaurantLat!, lng: restaurantLng! });
+      } else {
+        const rest = await geocodeAddress(restaurantQuery || restaurantName);
+        if (!cancelled && rest) setRestCoords(rest);
+      }
     };
     void loadCoords();
     return () => {
       cancelled = true;
     };
-  }, [restaurantName, restaurantQuery, dropoffAddress]);
+  }, [restaurantName, restaurantQuery, restaurantLat, restaurantLng, dropoffAddress, dropoffLat, dropoffLng]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -193,24 +223,23 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
     }
 
     // Decide route leg:
-    // - RIDER_ASSIGNED + GPS: Rider -> Restaurant (pickup)
-    // - OUT_FOR_DELIVERY (after Start Delivery): Restaurant -> Customer (with live rider marker on map)
-    // - PICKED_UP + GPS: Rider -> Customer (dropoff)
-    // - Otherwise: Restaurant -> Customer
+    // - PICKED_UP / OUT_FOR_DELIVERY + GPS: live Rider -> Customer (dropoff)
+    // - RIDER_ASSIGNED + GPS: live Rider -> Restaurant (pickup)
+    // - Fallback: Restaurant -> Customer
     let origin: [number, number] | null = null;
     let destination: [number, number] | null = null;
 
-    if (status === 'OUT_FOR_DELIVERY' && restCoords && homeCoords) {
-      origin = [restCoords.lat, restCoords.lng];
+    if ((status === 'OUT_FOR_DELIVERY' || status === 'PICKED_UP') && hasRider && homeCoords) {
+      origin = [riderLat!, riderLng!];
       destination = [homeCoords.lat, homeCoords.lng];
     } else if (status === 'RIDER_ASSIGNED' && hasRider && restCoords) {
       origin = [riderLat!, riderLng!];
       destination = [restCoords.lat, restCoords.lng];
-    } else if (status === 'PICKED_UP' && hasRider && homeCoords) {
-      origin = [riderLat!, riderLng!];
-      destination = [homeCoords.lat, homeCoords.lng];
     } else if (restCoords && homeCoords) {
       origin = [restCoords.lat, restCoords.lng];
+      destination = [homeCoords.lat, homeCoords.lng];
+    } else if (hasRider && homeCoords) {
+      origin = [riderLat!, riderLng!];
       destination = [homeCoords.lat, homeCoords.lng];
     }
 

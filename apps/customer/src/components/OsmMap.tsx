@@ -442,10 +442,13 @@ export const DeliveryTrackingMap: React.FC<DeliveryTrackingMapProps> = ({
     let origin: [number, number] | null = null;
     let destination: [number, number] | null = null;
 
-    if (orderStatus === 'OUT_FOR_DELIVERY' && hasRestaurant && hasCustomer) {
-      origin = [restaurantLat!, restaurantLng!];
+    if ((orderStatus === 'OUT_FOR_DELIVERY' || orderStatus === 'PICKED_UP') && hasRider && hasCustomer) {
+      origin = [riderLat!, riderLng!];
       destination = [customerLat!, customerLng!];
-    } else if (hasRider && orderStatus === 'PICKED_UP' && hasCustomer) {
+    } else if (orderStatus === 'RIDER_ASSIGNED' && hasRider && hasRestaurant) {
+      origin = [riderLat!, riderLng!];
+      destination = [restaurantLat!, restaurantLng!];
+    } else if (orderStatus === 'RIDER_ASSIGNED' && hasRider && hasCustomer) {
       origin = [riderLat!, riderLng!];
       destination = [customerLat!, customerLng!];
     } else if (hasRestaurant && hasCustomer) {
