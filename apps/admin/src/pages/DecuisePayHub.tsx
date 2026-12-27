@@ -170,6 +170,29 @@ export const DecuisePayHub: React.FC = () => {
     if (overview?.connected) void loadTabData(tab);
   }, [tab, overview?.connected]);
 
+  // Poll WhatsApp status every 5s while on Observers tab so pairing/disconnect updates live
+  useEffect(() => {
+    if (tab !== 'observers' || !overview?.connected) return;
+    const id = window.setInterval(() => {
+      void apiClient
+        .get<GenericRecord>('/api/v1/admin/youpi/whatsapp/status')
+        .then((res) => {
+          const w = res.data ?? null;
+          setWaStatus(w);
+          const st = String(w?.status || '').toUpperCase();
+          if (st === 'CONNECTED') {
+            setWaPairingCode('');
+            setWaQr('');
+          } else {
+            if (w?.pairingCode) setWaPairingCode(String(w.pairingCode));
+            if (w?.qrCode) setWaQr(String(w.qrCode));
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [tab, overview?.connected]);
+
   const runAction = async (fn: () => Promise<void>, successMessage: string) => {
     setBusy(true);
     clearBanner();
@@ -603,31 +626,78 @@ export const DecuisePayHub: React.FC = () => {
           </div>
 
           <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-            <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">WhatsApp Observer</h2>
-              <p className="font-body text-body-xs text-muted-text">
-                To switch WhatsApp number: click <strong>Disconnect</strong>, then link your new number via Pairing Code or QR.
-              </p>
-            </div>
+            {(() => {
+              const st = String(waStatus?.status || 'DISCONNECTED').toUpperCase();
+              const connectedNum = String(waStatus?.phoneNumber || waStatus?.pairingPhone || '').trim();
+              const isConnected = st === 'CONNECTED';
+              const badgeCls = isConnected
+                ? 'bg-success/15 text-success'
+                : st === 'PAIRING_CODE_READY' || st === 'QR_READY' || st === 'CONNECTING'
+                  ? 'bg-orange-tint text-on-orange-tint'
+                  : 'bg-surface-subtle text-muted-text';
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-headline text-headline-sm text-brand-dark">WhatsApp Observer</h2>
+                    <p className="font-body text-body-xs text-muted-text mt-0.5">
+                      {isConnected
+                        ? <>Linked device: <strong className="font-mono text-brand-dark">+{connectedNum.replace(/^\+/, '')}</strong></>
+                        : 'No device linked. Add one via Pairing Code or QR below.'}
+                    </p>
+                  </div>
+                  <span className={`px-3 py-1 rounded-full font-label text-label-sm ${badgeCls}`}>{st}</span>
+                </div>
+              );
+            })()}
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { const r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/qr'); setWaQr(String(r.data?.qr || r.data?.qrCode || '')); setWaPairingCode(''); }, 'WhatsApp QR fetched.')} className="px-3.5 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm disabled:opacity-50">
+              <button
+                type="button"
+                disabled={busy || !overview?.connected}
+                onClick={() => void runAction(async () => {
+                  let r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/qr');
+                  let qr = String(r.data?.qr || r.data?.qrCode || '');
+                  if (!qr) {
+                    await apiClient.post('/api/v1/admin/youpi/whatsapp/reconnect');
+                    await new Promise((res) => setTimeout(res, 2000));
+                    r = await apiClient.get<GenericRecord>('/api/v1/admin/youpi/whatsapp/qr');
+                    qr = String(r.data?.qr || r.data?.qrCode || '');
+                  }
+                  if (!qr) throw new Error('QR is still generating — wait a couple seconds and click Load QR again.');
+                  setWaQr(qr);
+                  setWaPairingCode('');
+                }, 'WhatsApp QR ready. Scan in WhatsApp > Linked Devices.')}
+                className="px-3.5 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm disabled:opacity-50"
+              >
                 Load QR
               </button>
               <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/reconnect'); }, 'WhatsApp reconnect requested.')} className="px-3.5 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm disabled:opacity-50">
                 Reconnect
               </button>
-              <button type="button" disabled={busy || !overview?.connected} onClick={() => void runAction(async () => { await apiClient.post('/api/v1/admin/youpi/whatsapp/disconnect'); setWaQr(''); setWaPairingCode(''); }, 'Old WhatsApp session wiped. Ready to link a new number.')} className="px-3.5 py-1.5 rounded-full bg-error/10 text-error font-label text-label-sm disabled:opacity-50">
-                Disconnect
+              <button
+                type="button"
+                disabled={busy || !overview?.connected}
+                onClick={() => void runAction(async () => {
+                  await apiClient.post('/api/v1/admin/youpi/whatsapp/disconnect');
+                  setWaQr('');
+                  setWaPairingCode('');
+                  setWaStatus({ status: 'DISCONNECTED', phoneNumber: null });
+                }, 'WhatsApp device removed and session wiped. Ready to link a new number.')}
+                className="px-3.5 py-1.5 rounded-full bg-error/10 border border-error/30 text-error font-label text-label-sm disabled:opacity-50"
+              >
+                Remove Device / Disconnect
               </button>
             </div>
             <div className="flex gap-2">
-              <input placeholder="New WhatsApp Number (e.g. 919876543210)" value={waPhone} onChange={(e) => setWaPhone(e.target.value)} className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
+              <input placeholder="New WhatsApp Number (e.g. 9490998678 or 919490998678)" value={waPhone} onChange={(e) => setWaPhone(e.target.value)} className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-sm" />
               <button
                 type="button"
                 disabled={busy || !waPhone.trim() || !overview?.connected}
                 onClick={() => void runAction(async () => {
                   const r = await apiClient.post<GenericRecord>('/api/v1/admin/youpi/whatsapp/pairing-code', { phoneNumber: waPhone.trim() });
-                  setWaPairingCode(String(r.data?.pairingCode || ''));
+                  const code = String(r.data?.pairingCode || '');
+                  if (!code) throw new Error('No pairing code returned. Please try again.');
+                  setWaPairingCode(code);
+                  setWaQr('');
                 }, 'Pairing code generated! Enter it in WhatsApp > Linked Devices > Link with phone number.')}
                 className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm hover:border-brand-dark disabled:opacity-50"
               >
@@ -637,7 +707,16 @@ export const DecuisePayHub: React.FC = () => {
             {waPairingCode && (
               <div className="p-3 rounded-DEFAULT bg-orange-tint border border-brand-orange text-center">
                 <div className="font-label text-label-sm text-on-orange-tint">8-DIGIT PAIRING CODE</div>
-                <div className="font-mono text-headline-md font-bold text-brand-dark tracking-widest mt-1">{waPairingCode}</div>
+                <div className="font-mono text-headline-md font-bold text-brand-dark tracking-widest mt-1">
+                  {waPairingCode.length === 8 ? `${waPairingCode.slice(0, 4)}-${waPairingCode.slice(4)}` : waPairingCode}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard?.writeText(waPairingCode.replace(/[^A-Z0-9]/gi, ''))}
+                  className="mt-2 px-3 py-1 rounded-full bg-surface border border-brand-light font-label text-label-sm hover:border-brand-dark"
+                >
+                  Copy Code
+                </button>
               </div>
             )}
             {waQr && <img src={waQr.startsWith('data:') ? waQr : `data:image/png;base64,${waQr}`} alt="WhatsApp QR" className="w-48 h-48 border border-brand-light rounded-DEFAULT" />}
