@@ -1383,24 +1383,101 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
           onSubmit={async (e) => {
             e.preventDefault();
             await apiClient.put('/api/v1/admin/settings', settings);
-            setSaved('Platform settings updated.');
+            setSaved('Billing & fee settings updated.');
           }}
-          className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-3 gap-3"
+          className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
         >
-          <h2 className="md:col-span-3 font-headline text-headline-sm text-brand-dark">Platform Fee &amp; Commission Settings</h2>
-          <div>
-            <label className="block font-label text-label-sm mb-1">Default Commission (bps)</label>
-            <input type="number" value={settings.default_commission_bps} onChange={(e) => setSettings({ ...settings, default_commission_bps: Number(e.target.value) })} className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
+          <div className="sm:col-span-2 lg:col-span-4">
+            <h2 className="font-headline text-headline-sm text-brand-dark">Platform Fee, Delivery &amp; Tax Settings</h2>
+            <p className="font-body text-[12px] text-muted-text mt-0.5">
+              Changes apply instantly to customer cart billing &amp; checkout.
+            </p>
           </div>
           <div>
-            <label className="block font-label text-label-sm mb-1">Delivery Fee (minor)</label>
-            <input type="number" value={settings.default_delivery_fee_minor} onChange={(e) => setSettings({ ...settings, default_delivery_fee_minor: Number(e.target.value) })} className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
+            <label className="block font-label text-label-sm mb-1">Delivery Fee (1 km = ₹)</label>
+            <input
+              type="number"
+              step="0.5"
+              min={0}
+              value={((settings.delivery_fee_per_km_minor ?? settings.default_delivery_fee_minor ?? 0) / 100)}
+              onChange={(e) => {
+                const paise = Math.max(0, Math.round((Number(e.target.value) || 0) * 100));
+                setSettings({
+                  ...settings,
+                  delivery_fee_per_km_minor: paise,
+                  default_delivery_fee_minor: paise,
+                });
+              }}
+              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
+            />
+            <span className="font-body text-[11px] text-muted-text mt-1 block">
+              Charged per km (minimum 1 km)
+            </span>
           </div>
           <div>
-            <label className="block font-label text-label-sm mb-1">Platform Fee (minor)</label>
-            <input type="number" value={settings.platform_fee_minor} onChange={(e) => setSettings({ ...settings, platform_fee_minor: Number(e.target.value) })} className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
+            <label className="block font-label text-label-sm mb-1">Platform Fee (%)</label>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              max={100}
+              value={((settings.platform_fee_bps ?? 0) / 100)}
+              onChange={(e) => {
+                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                setSettings({
+                  ...settings,
+                  platform_fee_bps: bps,
+                });
+              }}
+              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
+            />
+            <span className="font-body text-[11px] text-muted-text mt-1 block">
+              Percentage of item subtotal
+            </span>
           </div>
-          <div className="md:col-span-3 flex items-center gap-3">
+          <div>
+            <label className="block font-label text-label-sm mb-1">Taxes / GST (%)</label>
+            <input
+              type="number"
+              step="0.05"
+              min={0}
+              max={100}
+              value={((settings.tax_bps ?? 0) / 100)}
+              onChange={(e) => {
+                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                setSettings({
+                  ...settings,
+                  tax_bps: bps,
+                });
+              }}
+              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
+            />
+            <span className="font-body text-[11px] text-muted-text mt-1 block">
+              Percentage of subtotal
+            </span>
+          </div>
+          <div>
+            <label className="block font-label text-label-sm mb-1">Default Commission (%)</label>
+            <input
+              type="number"
+              step="0.1"
+              min={0}
+              max={100}
+              value={((settings.default_commission_bps ?? 0) / 100)}
+              onChange={(e) => {
+                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                setSettings({
+                  ...settings,
+                  default_commission_bps: bps,
+                });
+              }}
+              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
+            />
+            <span className="font-body text-[11px] text-muted-text mt-1 block">
+              Default restaurant commission
+            </span>
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-3">
             <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Save Settings</button>
             {saved && <span className="font-label text-label-sm text-success">{saved}</span>}
           </div>

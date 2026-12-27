@@ -4,25 +4,69 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useLocationContext } from '../context/LocationContext';
 
-export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const CustomerShell: React.FC<{ children: React.ReactNode; hideMobileHeader?: boolean }> = ({
+  children,
+  hideMobileHeader = false,
+}) => {
   const { user, logout } = useAuth();
   const { items } = useCart();
-  const { locationLabel, detecting, enableLocationAccess } = useLocationContext();
+  const { locationLabel, detected } = useLocationContext();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchText, setSearchText] = useState('');
 
   const cartCount = items.reduce((s, i) => s + i.quantity, 0);
 
+  const mobileLocationTitle = detected?.label || (locationLabel ? locationLabel.split('•')[0].trim() : 'Home');
+  const mobileLocationSubtitle =
+    [detected?.line1, detected?.city].filter(Boolean).join(', ') || locationLabel || 'Tap to set delivery location';
+
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    navigate(searchText.trim() ? `/?q=${encodeURIComponent(searchText.trim())}` : '/');
+    navigate(searchText.trim() ? `/search?q=${encodeURIComponent(searchText.trim())}` : '/search');
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body antialiased">
-      {/* Sticky Compact Header (Stitch exact) */}
-      <header className="sticky top-0 z-40 bg-surface border-b border-brand-light pt-[env(safe-area-inset-top)]">
+      {/* Mobile Clean 2-Line Location Header (logo on right, no wordmark, no search bar) */}
+      {!hideMobileHeader && (
+        <header className="md:hidden sticky top-0 z-40 bg-surface border-b border-brand-light pt-[env(safe-area-inset-top)]">
+          <div className="px-gutter-md py-3 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/addresses')}
+              className="flex-1 min-w-0 text-left flex flex-col items-start gap-0.5 active:opacity-75 transition-opacity"
+            >
+              <span className="inline-flex items-center gap-1 max-w-full">
+                <span className="font-headline text-[19px] leading-tight font-extrabold text-brand-dark truncate">
+                  {mobileLocationTitle}
+                </span>
+                <span className="material-symbols-outlined text-[20px] text-brand-dark shrink-0" aria-hidden="true">
+                  chevron_right
+                </span>
+              </span>
+              <span className="font-body text-[13px] leading-snug text-muted-text truncate w-full">
+                {mobileLocationSubtitle}
+              </span>
+            </button>
+
+            <Link
+              to="/"
+              aria-label="decuise Home"
+              className="shrink-0 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-dark"
+            >
+              <img
+                src="/decuise-logo-round.png"
+                alt="decuise"
+                className="w-11 h-11 rounded-full object-cover shadow-sm"
+              />
+            </Link>
+          </div>
+        </header>
+      )}
+
+      {/* Desktop Sticky Compact Header (unchanged) */}
+      <header className="hidden md:block sticky top-0 z-40 bg-surface border-b border-brand-light pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin h-16 flex items-center justify-between gap-gutter-md">
           {/* Left: Logo + Delivery Location */}
           <div className="flex items-center gap-gutter-md lg:gap-gutter-lg shrink-0">
@@ -36,11 +80,7 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
 
             <button
               type="button"
-              disabled={detecting}
-              onClick={async () => {
-                await enableLocationAccess();
-                if (user) navigate('/addresses');
-              }}
+              onClick={() => navigate('/addresses')}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-surface-subtle border border-brand-light text-brand-dark hover:border-brand-dark transition-colors duration-state-change max-w-[165px] sm:max-w-[240px]"
             >
               <span className="material-symbols-outlined text-[18px] text-brand-orange shrink-0" aria-hidden="true">location_on</span>
@@ -146,25 +186,6 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
             </button>
           </div>
         </div>
-
-        {/* Mobile Compact Search Row */}
-        <div className="md:hidden px-gutter-md pb-2.5">
-          <form
-            onSubmit={submitSearch}
-            role="search"
-            className="flex items-center gap-2 w-full bg-surface-subtle border border-brand-light rounded-full px-3.5 py-2 focus-within:border-brand-dark transition-colors"
-          >
-            <span className="material-symbols-outlined text-[18px] text-brand-orange" aria-hidden="true">search</span>
-            <input
-              type="search"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              aria-label="Search restaurants or dishes"
-              placeholder="Search restaurants, biryani, pizza..."
-              className="w-full bg-transparent border-0 p-0 text-body-sm text-brand-dark placeholder:text-muted-text focus:ring-0"
-            />
-          </form>
-        </div>
       </header>
 
       <main className="flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-section">{children}</main>
@@ -209,23 +230,9 @@ export const CustomerShell: React.FC<{ children: React.ReactNode }> = ({ childre
         </button>
         <button
           type="button"
-          onClick={() => {
-            const focusSearch = () => {
-              const input = document.getElementById('home-search-input') as HTMLInputElement | null;
-              if (input) {
-                input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                setTimeout(() => input.focus(), 200);
-              }
-            };
-            if (location.pathname !== '/') {
-              navigate('/');
-              setTimeout(focusSearch, 150);
-            } else {
-              focusSearch();
-            }
-          }}
+          onClick={() => navigate('/search')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] touch-manipulation select-none active:opacity-70 ${
-            location.pathname === '/discover' || location.hash === '#featured' ? 'text-brand-orange' : 'text-muted-text'
+            location.pathname === '/search' ? 'text-brand-orange' : 'text-muted-text'
           }`}
         >
           <span className="material-symbols-outlined text-[22px]" aria-hidden="true">search</span>

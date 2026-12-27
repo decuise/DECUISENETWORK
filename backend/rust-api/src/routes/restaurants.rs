@@ -554,8 +554,20 @@ pub async fn partner_create_menu_item(mut req: Request, env: &Env) -> Result<Res
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Invalid menu item payload"),
     };
+    if let Some(url) = body.image_url.as_deref() {
+        let trimmed = url.trim().to_lowercase();
+        if trimmed.starts_with("data:") {
+            return json_err(400, "INVALID_IMAGE_URL", "Inline base64 images are not allowed in D1. Upload images to Supabase Storage instead.");
+        }
+    }
     if body.name.trim().is_empty() || body.price_minor < 0 {
         return json_err(400, "VALIDATION_ERROR", "Valid name and non-negative price are required");
+    }
+    if let Some(url) = body.image_url.as_deref() {
+        let trimmed = url.trim().to_lowercase();
+        if trimmed.starts_with("data:") {
+            return json_err(400, "INVALID_IMAGE_URL", "Inline base64 images are not allowed in D1. Upload images to Supabase Storage instead.");
+        }
     }
 
     let id = new_id("item");
@@ -600,6 +612,12 @@ pub async fn partner_update_menu_item(mut req: Request, env: &Env, item_id: &str
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Invalid menu item payload"),
     };
+    if let Some(url) = body.image_url.as_deref() {
+        let trimmed = url.trim().to_lowercase();
+        if trimmed.starts_with("data:") {
+            return json_err(400, "INVALID_IMAGE_URL", "Inline base64 images are not allowed in D1. Upload images to Supabase Storage instead.");
+        }
+    }
 
     let db = get_d1(env)?;
     let now = now_utc();
@@ -667,6 +685,9 @@ pub struct UpdateRestaurantSettingsReq {
     pub estimated_prep_minutes: Option<i64>,
     pub logo_url: Option<String>,
     pub cover_url: Option<String>,
+    pub address_line1: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
 }
 
 pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Response> {
@@ -688,7 +709,7 @@ pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Respo
     let db = get_d1(env)?;
     let now = now_utc();
     let existing = db
-        .prepare("SELECT is_open, is_delivery_enabled, temporary_closed_reason, description, phone, estimated_prep_minutes, logo_url, cover_url FROM restaurants WHERE id = ?1")
+        .prepare("SELECT is_open, is_delivery_enabled, temporary_closed_reason, description, phone, estimated_prep_minutes, logo_url, cover_url, address_line1, latitude, longitude FROM restaurants WHERE id = ?1")
         .bind(&[rest_id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?
@@ -702,6 +723,15 @@ pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Respo
     let prep = body.estimated_prep_minutes.unwrap_or_else(|| val_i64(existing.get("estimated_prep_minutes")).max(10));
     let logo = body.logo_url.unwrap_or_else(|| val_str(existing.get("logo_url")));
     let cover = body.cover_url.unwrap_or_else(|| val_str(existing.get("cover_url")));
+    let address_line1 = body.address_line1.unwrap_or_else(|| val_str(existing.get("address_line1")));
+    let lat_val: wasm_bindgen::JsValue = match body.latitude.or_else(|| existing.get("latitude").and_then(|v| v.as_f64())) {
+        Some(v) if v.is_finite() => v.into(),
+        _ => wasm_bindgen::JsValue::NULL,
+    };
+    let lng_val: wasm_bindgen::JsValue = match body.longitude.or_else(|| existing.get("longitude").and_then(|v| v.as_f64())) {
+        Some(v) if v.is_finite() => v.into(),
+        _ => wasm_bindgen::JsValue::NULL,
+    };
 
     db.prepare(
         "UPDATE restaurants SET
@@ -713,8 +743,11 @@ pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Respo
            estimated_prep_minutes = ?6,
            logo_url = ?7,
            cover_url = ?8,
-           updated_at = ?9
-         WHERE id = ?10"
+           address_line1 = ?9,
+           latitude = ?10,
+           longitude = ?11,
+           updated_at = ?12
+         WHERE id = ?13"
     )
     .bind(&[
         d1_int(is_open).into(),
@@ -725,6 +758,9 @@ pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Respo
         d1_int(prep).into(),
         logo.into(),
         cover.into(),
+        address_line1.into(),
+        lat_val,
+        lng_val,
         now.into(),
         rest_id.into(),
     ])?

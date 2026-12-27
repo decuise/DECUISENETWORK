@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { FoodCategory, MenuItem, NotificationItem, Order, Restaurant, RestaurantSettlement, SupportTicket } from '@decuise/shared-types';
 import { RealtimeClient } from '@decuise/api-client';
 import { formatMoney, isValidEmail } from '@decuise/validation';
 import { apiClient, ENV, firebaseService, getAuthToken } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
+import { PartnerMapPickerModal } from '../components/PartnerMapPicker';
+import { uploadFoodImageToSupabase } from '../lib/supabaseImage';
 
 export const PartnerLoginPage: React.FC = () => {
   const { login } = useAuth();
@@ -186,8 +188,6 @@ export const PartnerDashboardPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [togglingKitchen, setTogglingKitchen] = useState(false);
-  const [orderTab, setOrderTab] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY' | 'COMPLETED'>('ALL');
-  const [orderSearch, setOrderSearch] = useState('');
 
   const load = async () => {
     try {
@@ -254,39 +254,11 @@ export const PartnerDashboardPage: React.FC = () => {
   const dailyRows = data.charts?.daily_orders ?? [];
   const maxDailyOrders = Math.max(1, ...dailyRows.map((d) => Number(d.orders)));
 
-  const newOrdersList = orders.filter((o) => o.status === 'PENDING' || o.status === 'CONFIRMED');
-  const preparingList = orders.filter((o) => o.status === 'PREPARING');
-  const readyList = orders.filter((o) => o.status === 'READY_FOR_PICKUP');
-  const completedList = orders.filter((o) => o.status === 'DELIVERED' || o.status === 'CANCELLED');
-  const activeTotal = Math.max(1, preparingList.length + readyList.length + newOrdersList.length);
-  const onTrackPct =
-    orders.length === 0
-      ? 100
-      : Math.min(100, Math.round(((readyList.length + completedList.filter((o) => o.status === 'DELIVERED').length) / Math.max(1, orders.length)) * 100) || Math.round((readyList.length / activeTotal) * 100));
-
-  const tabFilteredOrders = orders.filter((o) => {
-    if (orderTab === 'NEW' && o.status !== 'PENDING' && o.status !== 'CONFIRMED') return false;
-    if (orderTab === 'PREPARING' && o.status !== 'PREPARING') return false;
-    if (orderTab === 'READY' && o.status !== 'READY_FOR_PICKUP') return false;
-    if (orderTab === 'COMPLETED' && o.status !== 'DELIVERED' && o.status !== 'CANCELLED') return false;
-    if (orderSearch.trim()) {
-      const q = orderSearch.trim().toLowerCase();
-      return (
-        o.order_number.toLowerCase().includes(q) ||
-        (o.customer_name || '').toLowerCase().includes(q) ||
-        o.status.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
-  const statusPillClass = (st: string) => {
-    if (st === 'READY_FOR_PICKUP') return 'bg-success/15 text-success';
-    if (st === 'PREPARING' || st === 'PENDING' || st === 'CONFIRMED') return 'bg-orange-tint text-brand-orange';
-    if (st === 'DELIVERED') return 'bg-purple-tint text-on-purple-tint';
-    if (st === 'CANCELLED') return 'bg-surface-subtle text-muted-text';
-    return 'bg-orange-tint text-on-orange-tint';
-  };
+  const totalOrdersCount = Number(data.stats.total_orders ?? orders.length ?? 0);
+  const completedCount = Number(data.stats.completed_orders ?? 0);
+  const grossSalesMinor = Number(data.stats.gross_sales_minor ?? 0);
+  const completionRate = totalOrdersCount > 0 ? Math.round((completedCount / totalOrdersCount) * 100) : 0;
+  const avgOrderValue = completedCount > 0 ? Math.round(grossSalesMinor / completedCount) : 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -355,243 +327,93 @@ export const PartnerDashboardPage: React.FC = () => {
         </button>
       </div>
 
-      {/* 4 Icon-in-Circle KPI Cards */}
+      {/* 4 KPI Summary Cards (Overview Categories in New UI) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <button
-          type="button"
-          onClick={() => setOrderTab('NEW')}
-          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3.5"
+        <Link
+          to="/live-orders"
+          className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3.5"
         >
           <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[24px]">shopping_bag</span>
           </span>
-          <div className="min-w-0">
-            <div className="font-label text-label-sm text-muted-text">New Orders</div>
-            <div className="font-display text-[26px] leading-tight font-bold text-brand-orange tabular-nums">
-              {data.stats.new_orders ?? newOrdersList.length}
+          <div>
+            <div className="font-label text-label-sm text-muted-text uppercase">New Orders</div>
+            <div className="font-display text-[28px] leading-tight font-bold text-brand-orange tabular-nums">
+              {data.stats.new_orders ?? 0}
             </div>
-            <div className="font-body text-[11px] text-muted-text">Requires action &rsaquo;</div>
+            <div className="font-body text-[11px] text-muted-text">Open Live Orders &rsaquo;</div>
           </div>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => setOrderTab('PREPARING')}
-          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3.5"
+        <Link
+          to="/live-orders"
+          className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm hover:border-brand-purple/40 transition-colors flex items-center gap-3.5"
         >
-          <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+          <span className="w-12 h-12 rounded-2xl bg-purple-tint text-brand-purple inline-flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[24px]">skillet</span>
           </span>
-          <div className="min-w-0">
-            <div className="font-label text-label-sm text-muted-text">Preparing</div>
-            <div className="font-display text-[26px] leading-tight font-bold text-brand-dark tabular-nums">
-              {preparingList.length}
+          <div>
+            <div className="font-label text-label-sm text-muted-text uppercase">Active Kitchen</div>
+            <div className="font-display text-[28px] leading-tight font-bold text-brand-dark tabular-nums">
+              {data.stats.active_orders ?? 0}
             </div>
-            <div className="font-body text-[11px] text-muted-text">In kitchen &rsaquo;</div>
+            <div className="font-body text-[11px] text-muted-text">Preparing now &rsaquo;</div>
           </div>
-        </button>
+        </Link>
 
-        <button
-          type="button"
-          onClick={() => setOrderTab('READY')}
-          className="text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-success/40 transition-colors flex items-center gap-3.5"
-        >
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex items-center gap-3.5">
           <span className="w-12 h-12 rounded-2xl bg-success/10 text-success inline-flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[24px]">check_circle</span>
           </span>
-          <div className="min-w-0">
-            <div className="font-label text-label-sm text-muted-text">Ready for Pickup</div>
-            <div className="font-display text-[26px] leading-tight font-bold text-brand-dark tabular-nums">
-              {readyList.length}
+          <div>
+            <div className="font-label text-label-sm text-muted-text uppercase">Completed</div>
+            <div className="font-display text-[28px] leading-tight font-bold text-success tabular-nums">
+              {completedCount}
             </div>
-            <div className="font-body text-[11px] text-muted-text">Waiting for rider &rsaquo;</div>
+            <div className="font-body text-[11px] text-muted-text">
+              {totalOrdersCount > 0 ? `${completionRate}% of ${totalOrdersCount} orders` : 'No orders yet'}
+            </div>
           </div>
-        </button>
+        </div>
 
-        <div className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm flex items-center gap-3.5">
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex items-center gap-3.5">
           <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
             <span className="material-symbols-outlined text-[24px]">currency_rupee</span>
           </span>
           <div className="min-w-0">
-            <div className="font-label text-label-sm text-muted-text">Total Revenue</div>
+            <div className="font-label text-label-sm text-muted-text uppercase">Gross Sales</div>
             <div className="font-display text-[24px] leading-tight font-bold text-brand-dark tabular-nums truncate">
-              {formatMoney(data.stats.gross_sales_minor ?? 0)}
+              {formatMoney(grossSalesMinor)}
             </div>
-            <div className="font-body text-[11px] text-success">
-              {data.stats.completed_orders ?? 0} completed orders
+            <div className="font-body text-[11px] text-muted-text">
+              {completedCount > 0 ? `Avg. ${formatMoney(avgOrderValue)} / order` : 'Ready for first sale'}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Main Split: Live Orders Table + Kitchen Status Donut */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_290px] gap-5 items-start">
-        <div className="bg-brand-white border border-brand-light rounded-2xl shadow-sm overflow-hidden">
-          <div className="p-4 md:p-5 border-b border-brand-light/70 flex flex-col gap-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-lg bg-orange-tint text-brand-orange inline-flex items-center justify-center">
-                  <span className="material-symbols-outlined text-[18px]">bolt</span>
-                </span>
-                <h2 className="font-headline text-headline-sm font-bold text-brand-dark">Live Orders</h2>
-              </div>
-
-              <div className="relative w-full sm:w-64">
-                <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3 top-1/2 -translate-y-1/2">
-                  search
-                </span>
-                <input
-                  type="search"
-                  value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Search orders..."
-                  className="w-full rounded-full bg-surface-subtle border border-brand-light pl-9 pr-3.5 py-1.5 text-body-sm focus:border-brand-orange focus:ring-0"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-4 overflow-x-auto no-scrollbar border-b border-brand-light/50 -mb-4 md:-mb-5">
-              {(
-                [
-                  { key: 'ALL', label: `All (${orders.length})` },
-                  { key: 'NEW', label: `New (${newOrdersList.length})` },
-                  { key: 'PREPARING', label: `Preparing (${preparingList.length})` },
-                  { key: 'READY', label: `Ready (${readyList.length})` },
-                  { key: 'COMPLETED', label: `Completed (${completedList.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setOrderTab(tab.key)}
-                  className={`pb-3 font-label text-label-sm whitespace-nowrap border-b-2 transition-colors ${
-                    orderTab === tab.key
-                      ? 'border-brand-orange text-brand-orange font-bold'
-                      : 'border-transparent text-muted-text hover:text-brand-dark'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="divide-y divide-brand-light/70">
-            {tabFilteredOrders.length === 0 ? (
-              <div className="p-10 text-center font-body text-body-sm text-muted-text">
-                No orders in this tab yet.
-              </div>
-            ) : (
-              tabFilteredOrders.slice(0, 12).map((o) => (
-                <div
-                  key={o.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-surface-subtle/60 transition-colors"
-                >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div className="min-w-[110px]">
-                      <div className="font-mono text-mono-sm font-bold text-brand-dark">{o.order_number}</div>
-                      <div className="font-body text-[11px] text-muted-text">
-                        {new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                    </div>
-
-                    <span className={`px-3 py-1 rounded-full font-label text-[11px] font-semibold whitespace-nowrap ${statusPillClass(o.status)}`}>
-                      {o.status.replace(/_/g, ' ')}
-                    </span>
-
-                    <div className="min-w-0 hidden md:block">
-                      <div className="font-label text-label-md text-brand-dark truncate">
-                        {o.customer_name || 'Customer'}
-                      </div>
-                      <div className="font-mono text-[11px] text-muted-text tabular-nums">
-                        {formatMoney(o.total_minor)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                    <span className="md:hidden font-mono text-label-sm font-bold text-brand-dark tabular-nums">
-                      {formatMoney(o.total_minor)}
-                    </span>
-                    <OrderActionButtons order={o} onUpdated={load} />
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Right: Kitchen Status Donut Card */}
-        <aside className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-5">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-brand-orange text-[20px]">bar_chart</span>
-            <h2 className="font-headline text-headline-sm font-bold text-brand-dark">Kitchen Status</h2>
-          </div>
-
-          <div className="flex justify-center">
-            <div className="relative w-36 h-36 flex items-center justify-center">
-              <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
-                <circle cx="60" cy="60" r="48" fill="none" stroke="#F4F2EE" strokeWidth="14" />
-                <circle
-                  cx="60"
-                  cy="60"
-                  r="48"
-                  fill="none"
-                  stroke="#D95326"
-                  strokeWidth="14"
-                  strokeLinecap="round"
-                  strokeDasharray={`${2 * Math.PI * 48}`}
-                  strokeDashoffset={`${2 * Math.PI * 48 * (1 - onTrackPct / 100)}`}
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="font-display text-[26px] leading-none font-bold text-brand-dark tabular-nums">
-                  {onTrackPct}%
-                </span>
-                <span className="inline-flex items-center gap-1 font-label text-[11px] text-success mt-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-success" />
-                  On Track
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2.5 text-body-sm">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-2 text-brand-dark">
-                <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />
-                Preparing
-              </span>
-              <span className="font-mono font-bold tabular-nums">{preparingList.length}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-2 text-brand-dark">
-                <span className="w-2.5 h-2.5 rounded-full bg-success" />
-                Ready for Pickup
-              </span>
-              <span className="font-mono font-bold tabular-nums">{readyList.length}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-2 text-brand-dark">
-                <span className="w-2.5 h-2.5 rounded-full bg-error" />
-                New / Pending
-              </span>
-              <span className="font-mono font-bold tabular-nums">{newOrdersList.length}</span>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-orange-tint border border-brand-orange/15 p-3.5 flex items-center gap-3">
-            <span className="w-9 h-9 rounded-full bg-brand-white text-brand-orange inline-flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[20px]">schedule</span>
+      {/* Quick Actions Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          { label: 'Live Orders', desc: 'Accept & prepare', icon: 'bolt', to: '/live-orders', tone: 'text-brand-orange bg-orange-tint' },
+          { label: 'Menu & Dishes', desc: 'Edit items & prices', icon: 'restaurant_menu', to: '/menu', tone: 'text-brand-purple bg-purple-tint' },
+          { label: 'Operating Hours', desc: 'Schedule open times', icon: 'schedule', to: '/hours', tone: 'text-success bg-success/10' },
+          { label: 'Settlements', desc: 'Track sales & payouts', icon: 'account_balance_wallet', to: '/finance', tone: 'text-brand-dark bg-surface-subtle' },
+        ].map((item) => (
+          <Link
+            key={item.to}
+            to={item.to}
+            className="bg-brand-white border border-brand-light rounded-2xl p-3.5 shadow-sm hover:border-brand-orange/40 transition-colors flex items-center gap-3"
+          >
+            <span className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 ${item.tone}`}>
+              <span className="material-symbols-outlined text-[19px]">{item.icon}</span>
             </span>
-            <div>
-              <div className="font-body text-[11px] text-muted-text">Avg. Preparation Time</div>
-              <div className="font-display text-[18px] font-bold text-brand-orange tabular-nums">
-                {data.restaurant.estimated_prep_minutes || 20} min
-              </div>
+            <div className="min-w-0">
+              <div className="font-label text-label-sm text-brand-dark font-semibold truncate">{item.label}</div>
+              <div className="font-body text-[11px] text-muted-text truncate">{item.desc}</div>
             </div>
-          </div>
-        </aside>
+          </Link>
+        ))}
       </div>
 
       {/* Restaurant Analytics & Visual Charts */}
@@ -625,7 +447,7 @@ export const PartnerDashboardPage: React.FC = () => {
           )}
         </div>
 
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-gutter-lg shadow-sm flex flex-col gap-4">
           <div>
             <h2 className="font-headline text-headline-sm text-brand-dark">Payment Methods</h2>
             <p className="font-body text-body-sm text-muted-text">Online vs Cash on Delivery split</p>
@@ -641,7 +463,7 @@ export const PartnerDashboardPage: React.FC = () => {
           )}
         </div>
 
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-gutter-lg shadow-sm flex flex-col gap-4">
           <div>
             <h2 className="font-headline text-headline-sm text-brand-dark">Top Selling Recipes</h2>
             <p className="font-body text-body-sm text-muted-text">Most ordered dishes &amp; revenue</p>
@@ -671,7 +493,7 @@ export const PartnerDashboardPage: React.FC = () => {
           )}
         </div>
 
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
+        <div className="bg-brand-white border border-brand-light rounded-2xl p-gutter-lg shadow-sm flex flex-col gap-4">
           <div>
             <h2 className="font-headline text-headline-sm text-brand-dark">Categories &amp; 14-Day Order Trend</h2>
             <p className="font-body text-body-sm text-muted-text">Category revenue and recent daily order volume</p>
@@ -713,6 +535,99 @@ export const PartnerDashboardPage: React.FC = () => {
           {categoryRows.length === 0 && dailyRows.length === 0 && (
             <p className="text-body-sm text-muted-text">No category or daily trend data yet.</p>
           )}
+        </div>
+      </div>
+
+      {/* Recent Orders Preview */}
+      <div className="bg-brand-white border border-brand-light rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-brand-light/70 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">Recent Orders</h2>
+            <p className="font-body text-[12px] text-muted-text">Latest activity across your kitchen</p>
+          </div>
+          <Link
+            to="/orders"
+            className="inline-flex items-center gap-1 font-label text-label-sm text-brand-orange hover:underline shrink-0"
+          >
+            <span>View All Orders</span>
+            <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+          </Link>
+        </div>
+
+        {orders.length === 0 ? (
+          <div className="p-8 text-center font-body text-body-sm text-muted-text">No orders received yet.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left font-body text-body-sm">
+              <thead className="bg-surface-subtle/70 border-b border-brand-light/70 font-label text-[11px] text-muted-text uppercase">
+                <tr>
+                  <th className="px-5 py-3">Order #</th>
+                  <th className="px-5 py-3">Customer</th>
+                  <th className="px-5 py-3">Total</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-brand-light/60">
+                {orders.slice(0, 5).map((o) => {
+                  const badge =
+                    o.status === 'DELIVERED'
+                      ? 'bg-purple-tint text-on-purple-tint'
+                      : o.status === 'CANCELLED'
+                        ? 'bg-surface-subtle text-muted-text'
+                        : o.status === 'READY_FOR_PICKUP'
+                          ? 'bg-success/15 text-success'
+                          : 'bg-orange-tint text-brand-orange';
+                  return (
+                    <tr key={o.id} className="hover:bg-surface-subtle/50 transition-colors">
+                      <td className="px-5 py-3 font-mono text-mono-sm font-bold text-brand-dark">{o.order_number}</td>
+                      <td className="px-5 py-3 text-brand-dark">{o.customer_name || 'Customer'}</td>
+                      <td className="px-5 py-3 font-mono tabular-nums text-brand-dark">{formatMoney(o.total_minor)}</td>
+                      <td className="px-5 py-3">
+                        <span className={`px-2.5 py-0.5 rounded-full font-label text-[11px] font-semibold ${badge}`}>
+                          {o.status.replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-right text-muted-text whitespace-nowrap">
+                        {new Date(o.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Restaurant Snapshot Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-brand-white border border-brand-light rounded-2xl px-4 py-3.5 shadow-sm flex items-center justify-between">
+          <div>
+            <div className="font-label text-[11px] text-muted-text uppercase">Rating</div>
+            <div className="font-display text-[18px] font-bold text-brand-dark tabular-nums">
+              {Number(data.restaurant.rating_avg || 0).toFixed(1)} ★
+            </div>
+          </div>
+          <span className="font-body text-[11px] text-muted-text">{data.restaurant.rating_count || 0} reviews</span>
+        </div>
+        <div className="bg-brand-white border border-brand-light rounded-2xl px-4 py-3.5 shadow-sm">
+          <div className="font-label text-[11px] text-muted-text uppercase">Avg. Prep Time</div>
+          <div className="font-display text-[18px] font-bold text-brand-dark tabular-nums">
+            {data.restaurant.estimated_prep_minutes || 20} min
+          </div>
+        </div>
+        <div className="bg-brand-white border border-brand-light rounded-2xl px-4 py-3.5 shadow-sm">
+          <div className="font-label text-[11px] text-muted-text uppercase">Min Order</div>
+          <div className="font-display text-[18px] font-bold text-brand-dark tabular-nums">
+            {data.restaurant.min_order_minor > 0 ? formatMoney(data.restaurant.min_order_minor) : 'No Minimum'}
+          </div>
+        </div>
+        <div className="bg-brand-white border border-brand-light rounded-2xl px-4 py-3.5 shadow-sm">
+          <div className="font-label text-[11px] text-muted-text uppercase">Approval</div>
+          <div className="font-display text-[18px] font-bold text-success capitalize">
+            {(data.restaurant.status || 'Active').toLowerCase()}
+          </div>
         </div>
       </div>
     </div>
@@ -793,6 +708,9 @@ export const PartnerMenuPage: React.FC = () => {
   const [itemCatName, setItemCatName] = useState<string>(PLATFORM_CATEGORIES[0]);
   const [itemDesc, setItemDesc] = useState('');
   const [isVeg, setIsVeg] = useState(true);
+  const [itemImageUrl, setItemImageUrl] = useState('');
+  const [uploadingAddImg, setUploadingAddImg] = useState(false);
+  const [addImgNotice, setAddImgNotice] = useState('');
 
   const [selectedCatFilter, setSelectedCatFilter] = useState<string>('ALL');
   const [menuErr, setMenuErr] = useState('');
@@ -805,6 +723,8 @@ export const PartnerMenuPage: React.FC = () => {
   const [editItemPrice, setEditItemPrice] = useState('');
   const [editItemDesc, setEditItemDesc] = useState('');
   const [editItemVeg, setEditItemVeg] = useState(true);
+  const [editItemImageUrl, setEditItemImageUrl] = useState('');
+  const [uploadingEditImg, setUploadingEditImg] = useState(false);
 
   const load = async () => {
     if (!user?.restaurant_id) return;
@@ -851,6 +771,46 @@ export const PartnerMenuPage: React.FC = () => {
     }
   };
 
+  const handleAddImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMenuErr('');
+    setAddImgNotice('');
+    setUploadingAddImg(true);
+    try {
+      const result = await uploadFoodImageToSupabase(file, {
+        restaurantId: user?.restaurant_id,
+        itemName: itemName.trim() || file.name,
+      });
+      setItemImageUrl(result.publicUrl);
+      setAddImgNotice('Uploaded to Supabase Storage!');
+    } catch (err) {
+      setMenuErr(err instanceof Error ? err.message : 'Unable to upload image.');
+    } finally {
+      setUploadingAddImg(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleEditImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMenuErr('');
+    setUploadingEditImg(true);
+    try {
+      const result = await uploadFoodImageToSupabase(file, {
+        restaurantId: user?.restaurant_id,
+        itemName: editItemName.trim() || file.name,
+      });
+      setEditItemImageUrl(result.publicUrl);
+    } catch (err) {
+      setMenuErr(err instanceof Error ? err.message : 'Unable to upload image.');
+    } finally {
+      setUploadingEditImg(false);
+      e.target.value = '';
+    }
+  };
+
   const addItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setMenuErr('');
@@ -861,12 +821,15 @@ export const PartnerMenuPage: React.FC = () => {
         name: itemName,
         description: itemDesc,
         price_minor: Math.round(parseFloat(itemPrice) * 100),
+        image_url: itemImageUrl || undefined,
         is_veg: isVeg,
         is_available: true,
       });
       setItemName('');
       setItemPrice('');
       setItemDesc('');
+      setItemImageUrl('');
+      setAddImgNotice('');
       await load();
     } catch (err) {
       setMenuErr(err instanceof Error ? err.message : 'Unable to add menu item.');
@@ -882,6 +845,7 @@ export const PartnerMenuPage: React.FC = () => {
     setEditItemPrice((item.price_minor / 100).toFixed(2));
     setEditItemDesc(item.description || '');
     setEditItemVeg(item.is_veg);
+    setEditItemImageUrl(item.image_url || '');
   };
 
   const saveItemEdit = async (item: MenuItem) => {
@@ -898,6 +862,7 @@ export const PartnerMenuPage: React.FC = () => {
         name: editItemName.trim(),
         description: editItemDesc.trim(),
         price_minor: Math.round(parsedPrice * 100),
+        image_url: editItemImageUrl || undefined,
         is_veg: editItemVeg,
         is_available: item.is_available,
         prep_time_minutes: item.prep_time_minutes,
@@ -925,6 +890,7 @@ export const PartnerMenuPage: React.FC = () => {
       name: item.name,
       description: item.description,
       price_minor: item.price_minor,
+      image_url: item.image_url || undefined,
       is_veg: item.is_veg,
       is_available: !item.is_available,
       prep_time_minutes: item.prep_time_minutes,
@@ -1015,7 +981,44 @@ export const PartnerMenuPage: React.FC = () => {
             <input type="checkbox" checked={isVeg} onChange={(e) => setIsVeg(e.target.checked)} />
             Vegetarian Item
           </label>
-          <button type="submit" className="self-start px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Add Menu Item</button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button type="submit" disabled={uploadingAddImg} className="px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md disabled:opacity-60">
+              Add Menu Item
+            </button>
+
+            <div className="flex items-center gap-2.5">
+              {itemImageUrl && (
+                <div className="relative shrink-0">
+                  <img
+                    src={itemImageUrl}
+                    alt="Food preview"
+                    className="w-11 h-11 rounded-xl object-cover border border-brand-light"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => { setItemImageUrl(''); setAddImgNotice(''); }}
+                    aria-label="Remove image"
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-error text-white text-[12px] leading-none inline-flex items-center justify-center shadow"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-orange font-label text-label-sm text-brand-dark transition-colors">
+                <span className="material-symbols-outlined text-[18px] text-brand-orange">add_photo_alternate</span>
+                {uploadingAddImg ? 'Uploading...' : itemImageUrl ? 'Change Photo' : 'Upload Food Photo'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAddImagePick}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+          {addImgNotice && (
+            <p className="font-body text-[12px] text-muted-text">{addImgNotice}</p>
+          )}
         </form>
       </div>
 
@@ -1066,7 +1069,22 @@ export const PartnerMenuPage: React.FC = () => {
               {filteredItems.map((it) => (
                 <React.Fragment key={it.id}>
                   <tr className="border-b border-brand-light">
-                    <td className="p-3 font-semibold">{it.name}</td>
+                    <td className="p-3 font-semibold">
+                      <div className="flex items-center gap-3">
+                        {it.image_url ? (
+                          <img
+                            src={it.image_url}
+                            alt={it.name}
+                            className="w-11 h-11 rounded-xl object-cover border border-brand-light shrink-0"
+                          />
+                        ) : (
+                          <span className="w-11 h-11 rounded-xl bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-muted-text shrink-0">
+                            <span className="material-symbols-outlined text-[20px]">restaurant</span>
+                          </span>
+                        )}
+                        <span>{it.name}</span>
+                      </div>
+                    </td>
                     <td className="p-3 tabular-nums">{formatMoney(it.price_minor, 'INR')}</td>
                     <td className="p-3">{it.is_veg ? 'Veg' : 'Non-Veg'}</td>
                     <td className="p-3">{it.is_available ? 'Available' : 'Paused'}</td>
@@ -1116,6 +1134,19 @@ export const PartnerMenuPage: React.FC = () => {
                             className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-1.5 text-body-sm"
                           />
                           <div className="flex flex-wrap items-center gap-2">
+                            <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface border border-brand-light hover:border-brand-orange font-label text-[11px] text-brand-dark">
+                              <span className="material-symbols-outlined text-[15px] text-brand-orange">add_photo_alternate</span>
+                              {uploadingEditImg ? 'Uploading...' : editItemImageUrl ? 'Change Photo' : 'Photo'}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={handleEditImagePick}
+                                className="hidden"
+                              />
+                            </label>
+                            {editItemImageUrl && (
+                              <img src={editItemImageUrl} alt="Preview" className="w-8 h-8 rounded-lg object-cover border border-brand-light" />
+                            )}
                             <label className="flex items-center gap-1.5 font-body text-body-sm">
                               <input type="checkbox" checked={editItemVeg} onChange={(e) => setEditItemVeg(e.target.checked)} />
                               Veg
@@ -1155,56 +1186,885 @@ export const PartnerMenuPage: React.FC = () => {
 };
 
 export const PartnerSettingsPage: React.FC = () => {
+  const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [isOpen, setIsOpen] = useState(true);
   const [isDelivery, setIsDelivery] = useState(true);
-  const [prepMins, setPrepMins] = useState(20);
+  const [closedReason, setClosedReason] = useState('');
+  const [phone, setPhone] = useState('');
+  const [prepMins, setPrepMins] = useState(25);
   const [desc, setDesc] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [kitchenLat, setKitchenLat] = useState('');
+  const [kitchenLng, setKitchenLng] = useState('');
+  const [kitchenAddress, setKitchenAddress] = useState('');
+  const [locating, setLocating] = useState(false);
+  const [locMsg, setLocMsg] = useState('');
+  const [locError, setLocError] = useState('');
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const [docs, setDocs] = useState<{
+    fssaiNumber: string;
+    fssaiFile: string;
+    panNumber: string;
+    panFile: string;
+    bankFile: string;
+    menuFile: string;
+    gstNumber: string;
+    gstFile: string;
+    addressFile: string;
+  }>({
+    fssaiNumber: '',
+    fssaiFile: '',
+    panNumber: '',
+    panFile: '',
+    bankFile: '',
+    menuFile: '',
+    gstNumber: '',
+    gstFile: '',
+    addressFile: '',
+  });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    apiClient.get<{ restaurant: Restaurant }>('/api/v1/partner/dashboard').then((res) => {
-      const r = res.data?.restaurant;
-      if (r) {
-        setIsOpen(r.is_open);
-        setIsDelivery(r.is_delivery_enabled);
-        setPrepMins(r.estimated_prep_minutes);
-        setDesc(r.description || '');
-      }
-    });
+    apiClient
+      .get<{ restaurant: Restaurant }>('/api/v1/partner/dashboard')
+      .then((res) => {
+        const r = res.data?.restaurant;
+        if (r) {
+          setRestaurant(r);
+          setIsOpen(Boolean(r.is_open));
+          setIsDelivery(Boolean(r.is_delivery_enabled));
+          setClosedReason(r.temporary_closed_reason || '');
+          setPhone(r.phone || '');
+          setPrepMins(r.estimated_prep_minutes || 25);
+          setDesc(r.description || '');
+          setLogoUrl(r.logo_url || '');
+          setCoverUrl(r.cover_url || '');
+          setKitchenAddress([r.address_line1, r.city, r.state, r.postal_code].filter(Boolean).join(', '));
+          try {
+            const rawLoc = localStorage.getItem(`decuise_partner_location_${r.id}`);
+            if (rawLoc) {
+              const parsed = JSON.parse(rawLoc) as { lat?: string; lng?: string; address?: string };
+              if (parsed.lat) setKitchenLat(parsed.lat);
+              if (parsed.lng) setKitchenLng(parsed.lng);
+              if (parsed.address) setKitchenAddress(parsed.address);
+            }
+          } catch {
+            // Ignore corrupt location draft
+          }
+          try {
+            const rawDocs = localStorage.getItem(`decuise_partner_docs_${r.id}`);
+            if (rawDocs) setDocs((prev) => ({ ...prev, ...JSON.parse(rawDocs) }));
+          } catch {
+            // Ignore corrupt draft
+          }
+        }
+      })
+      .finally(() => setLoading(false));
   }, []);
 
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await apiClient.put('/api/v1/partner/profile', {
-      is_open: isOpen,
-      is_delivery_enabled: isDelivery,
-      estimated_prep_minutes: prepMins,
-      description: desc,
-    });
-    setSaved('Restaurant profile and operating settings saved.');
+  const save = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSaving(true);
+    setSaved('');
+    setError('');
+    try {
+      await apiClient.put('/api/v1/partner/profile', {
+        is_open: isOpen,
+        is_delivery_enabled: isDelivery,
+        temporary_closed_reason: isOpen ? '' : closedReason.trim(),
+        phone: phone.trim(),
+        estimated_prep_minutes: Math.max(10, Number(prepMins) || 20),
+        description: desc.trim(),
+        logo_url: logoUrl.trim(),
+        cover_url: coverUrl.trim(),
+      });
+      setRestaurant((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_open: isOpen,
+              is_delivery_enabled: isDelivery,
+              temporary_closed_reason: isOpen ? '' : closedReason.trim(),
+              phone: phone.trim(),
+              estimated_prep_minutes: Math.max(10, Number(prepMins) || 20),
+              description: desc.trim(),
+              logo_url: logoUrl.trim() || null,
+              cover_url: coverUrl.trim() || null,
+            }
+          : prev
+      );
+      if (restaurant?.id) {
+        try {
+          localStorage.setItem(`decuise_partner_docs_${restaurant.id}`, JSON.stringify(docs));
+          localStorage.setItem(
+            `decuise_partner_location_${restaurant.id}`,
+            JSON.stringify({ lat: kitchenLat.trim(), lng: kitchenLng.trim(), address: kitchenAddress.trim() })
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      setSaved('Profile, settings & document details saved.');
+      setTimeout(() => setSaved(''), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setSaving(false);
+    }
   };
 
+  if (loading) {
+    return <div className="p-8 text-muted-text font-body text-body-md">Loading restaurant profile...</div>;
+  }
+
+  const detectKitchenLocation = () => {
+    setLocError('');
+    setLocMsg('');
+    if (!('geolocation' in navigator)) {
+      setLocError('Geolocation is not supported in this browser.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const latStr = pos.coords.latitude.toFixed(6);
+        const lngStr = pos.coords.longitude.toFixed(6);
+        setKitchenLat(latStr);
+        setKitchenLng(lngStr);
+        try {
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latStr}&lon=${lngStr}`
+          );
+          if (resp.ok) {
+            const data = (await resp.json()) as { display_name?: string };
+            if (data.display_name) setKitchenAddress(data.display_name);
+          }
+        } catch {
+          // Keep coordinates even if reverse geocode fails
+        }
+        if (restaurant?.id) {
+          localStorage.setItem(
+            `decuise_partner_location_${restaurant.id}`,
+            JSON.stringify({ lat: latStr, lng: lngStr, address: kitchenAddress.trim() })
+          );
+        }
+        setLocMsg('Location detected! Click Save Location to confirm.');
+        setLocating(false);
+      },
+      () => {
+        setLocError('Location permission denied. Allow location access or enter coordinates manually.');
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const saveKitchenLocation = async () => {
+    setLocError('');
+    setLocMsg('');
+    const latNum = Number(kitchenLat.trim());
+    const lngNum = Number(kitchenLng.trim());
+    if (!kitchenLat.trim() || !kitchenLng.trim() || !Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+      setLocError('Please detect your location or enter valid latitude and longitude.');
+      return;
+    }
+    try {
+      await apiClient.put('/api/v1/partner/profile', {
+        latitude: latNum,
+        longitude: lngNum,
+        address_line1: kitchenAddress.trim(),
+      });
+      if (restaurant?.id) {
+        localStorage.setItem(
+          `decuise_partner_location_${restaurant.id}`,
+          JSON.stringify({ lat: kitchenLat.trim(), lng: kitchenLng.trim(), address: kitchenAddress.trim() })
+        );
+      }
+      setLocMsg('Kitchen location saved to database for live rider & customer tracking!');
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : 'Unable to save location to server.');
+    }
+  };
+
+  const previewCover = coverUrl.trim() || logoUrl.trim();
+  const displayName = restaurant?.name || 'Your Kitchen';
+
   return (
-    <form onSubmit={save} className="max-w-xl bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-4">
-      <h2 className="font-headline text-headline-sm text-brand-dark">Restaurant Profile &amp; Availability</h2>
-      <label className="flex items-center gap-2 font-body text-body-md">
-        <input type="checkbox" checked={isOpen} onChange={(e) => setIsOpen(e.target.checked)} />
-        Accepting Orders (Open)
-      </label>
-      <label className="flex items-center gap-2 font-body text-body-md">
-        <input type="checkbox" checked={isDelivery} onChange={(e) => setIsDelivery(e.target.checked)} />
-        Delivery Enabled
-      </label>
-      <div>
-        <label className="block font-label text-label-md mb-1">Estimated Prep Time (min)</label>
-        <input type="number" value={prepMins} onChange={(e) => setPrepMins(Number(e.target.value))} className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
+    <form onSubmit={save} className="flex flex-col gap-5">
+      {/* Top Restaurant Identity Header */}
+      <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          {logoUrl.trim() ? (
+            <img
+              src={logoUrl.trim()}
+              alt={displayName}
+              className="w-14 h-14 rounded-2xl object-cover border border-brand-light shrink-0"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-orange-tint text-brand-orange border border-brand-orange/20 inline-flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[28px]">storefront</span>
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-display text-[20px] font-bold text-brand-dark truncate">{displayName}</h2>
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-label text-[11px] font-bold uppercase tracking-wide ${
+                  isOpen ? 'bg-success/15 text-success' : 'bg-error/15 text-error'
+                }`}
+              >
+                {isOpen ? 'Online' : 'Offline'}
+              </span>
+            </div>
+            <p className="font-body text-body-sm text-muted-text truncate mt-0.5">
+              {[restaurant?.email, restaurant?.cuisine_types?.join(' • ')].filter(Boolean).join('  ·  ') || 'Manage your kitchen identity and ordering settings'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="self-start sm:self-center inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-md font-semibold shadow-sm transition-colors shrink-0 disabled:opacity-60"
+        >
+          <span className="material-symbols-outlined text-[18px]">save</span>
+          <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+        </button>
+      </section>
+
+      {error && (
+        <div className="rounded-xl bg-error/10 border border-error/25 px-4 py-2.5 font-body text-body-sm text-error">
+          {error}
+        </div>
+      )}
+      {saved && (
+        <div className="rounded-xl bg-success/10 border border-success/25 px-4 py-2.5 font-label text-label-sm text-success inline-flex items-center gap-2">
+          <span className="material-symbols-outlined text-[18px]">check_circle</span>
+          <span>{saved}</span>
+        </div>
+      )}
+
+      {/* Asymmetric 2-Column Layout (~65% Forms / ~35% Media & Live Preview) */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr] gap-5 items-start">
+        {/* Left Column: Business Profile + Availability + Location */}
+        <div className="flex flex-col gap-5">
+          {/* Business Profile Card */}
+          <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-4">
+            <div className="flex items-center gap-2.5">
+              <span className="w-9 h-9 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+                <span className="material-symbols-outlined text-[20px]">badge</span>
+              </span>
+              <div>
+                <h3 className="font-headline text-title-md font-bold text-brand-dark">Business Profile</h3>
+                <p className="font-body text-[12px] text-muted-text">Core details shown to customers on decuIse</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-label text-label-sm text-muted-text mb-1.5">Restaurant Name</label>
+                <input
+                  value={displayName}
+                  disabled
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-sm text-muted-text cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block font-label text-label-sm text-muted-text mb-1.5">Partner Email</label>
+                <input
+                  value={restaurant?.email || ''}
+                  disabled
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-sm text-muted-text cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block font-label text-label-sm text-brand-dark mb-1.5">Contact Phone</label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full rounded-xl bg-brand-white border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-sm text-brand-dark focus:ring-0"
+                />
+              </div>
+              <div>
+                <label className="block font-label text-label-sm text-brand-dark mb-1.5">Estimated Prep Time (min)</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={120}
+                  value={prepMins}
+                  onChange={(e) => setPrepMins(Number(e.target.value))}
+                  className="w-full rounded-xl bg-brand-white border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-sm text-brand-dark focus:ring-0 tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="font-label text-label-sm text-brand-dark">Restaurant Description</label>
+                <span className="font-mono text-[11px] text-muted-text">{desc.length}/300</span>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={300}
+                value={desc}
+                onChange={(e) => setDesc(e.target.value)}
+                placeholder="Freshly prepared homestyle meals, signature biryanis, and fast local delivery."
+                className="w-full rounded-xl bg-brand-white border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-sm text-brand-dark focus:ring-0 resize-none"
+              />
+            </div>
+          </section>
+
+          {/* Availability & Operations Card (Crisp Pill Toggles) */}
+          <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-4">
+            <div className="flex items-center gap-2.5">
+              <span className="w-9 h-9 rounded-xl bg-success/10 text-success inline-flex items-center justify-center">
+                <span className="material-symbols-outlined text-[20px]">toggle_on</span>
+              </span>
+              <div>
+                <h3 className="font-headline text-title-md font-bold text-brand-dark">Availability &amp; Operations</h3>
+                <p className="font-body text-[12px] text-muted-text">Control whether your kitchen is visible and accepting orders</p>
+              </div>
+            </div>
+
+            <div className="divide-y divide-brand-light/70">
+              {/* Toggle: Accepting Orders */}
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-label text-label-md text-brand-dark">Accepting Orders (Online)</div>
+                  <p className="font-body text-[12px] text-muted-text">
+                    When off, your kitchen is hidden from the home feed and shows as Offline in search.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isOpen}
+                  onClick={() => setIsOpen((v) => !v)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    isOpen ? 'bg-success' : 'bg-brand-dark/20'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                      isOpen ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Toggle: Delivery Enabled */}
+              <div className="py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-label text-label-md text-brand-dark">Delivery Enabled</div>
+                  <p className="font-body text-[12px] text-muted-text">
+                    Allow decuIse riders to pick up and deliver orders from your kitchen.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isDelivery}
+                  onClick={() => setIsDelivery((v) => !v)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    isDelivery ? 'bg-brand-orange' : 'bg-brand-dark/20'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                      isDelivery ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {!isOpen && (
+              <div>
+                <label className="block font-label text-label-sm text-brand-dark mb-1.5">
+                  Temporary Closed Reason (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={closedReason}
+                  onChange={(e) => setClosedReason(e.target.value)}
+                  placeholder="e.g. Closed for kitchen maintenance, reopening at 6:00 PM"
+                  className="w-full rounded-xl bg-error/5 border border-error/20 focus:border-error px-3.5 py-2.5 text-body-sm text-brand-dark focus:ring-0"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2.5 pt-1">
+              <Link
+                to="/hours"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-sm text-brand-dark transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">schedule</span>
+                <span>Manage Operating Hours</span>
+              </Link>
+              <Link
+                to="/menu"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-sm text-brand-dark transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">restaurant_menu</span>
+                <span>Edit Menu &amp; Categories</span>
+              </Link>
+            </div>
+          </section>
+
+          {/* My Location Card (For Customer Order Tracking) */}
+          <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[20px]">my_location</span>
+                </span>
+                <div>
+                  <h3 className="font-headline text-title-md font-bold text-brand-dark">My Location</h3>
+                  <p className="font-body text-[12px] text-muted-text">
+                    Save your kitchen location so customers and riders can track orders accurately.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${
+                  kitchenLat && kitchenLng ? 'bg-success/15 text-success' : 'bg-orange-tint text-brand-orange'
+                }`}
+              >
+                {kitchenLat && kitchenLng ? 'Saved' : 'Not Set'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-label text-label-sm text-brand-dark mb-1">Latitude</label>
+                <input
+                  type="text"
+                  value={kitchenLat}
+                  onChange={(e) => setKitchenLat(e.target.value)}
+                  placeholder="e.g. 16.544900"
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2 text-body-sm font-mono focus:ring-0"
+                />
+              </div>
+              <div>
+                <label className="block font-label text-label-sm text-brand-dark mb-1">Longitude</label>
+                <input
+                  type="text"
+                  value={kitchenLng}
+                  onChange={(e) => setKitchenLng(e.target.value)}
+                  placeholder="e.g. 81.521200"
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2 text-body-sm font-mono focus:ring-0"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-label text-label-sm text-brand-dark mb-1">Kitchen Address / Landmark</label>
+              <textarea
+                rows={2}
+                value={kitchenAddress}
+                onChange={(e) => setKitchenAddress(e.target.value)}
+                placeholder="Street, area, city, pincode..."
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2 text-body-sm text-brand-dark focus:ring-0 resize-none"
+              />
+            </div>
+
+            {locError && <p className="font-body text-body-sm text-error">{locError}</p>}
+            {locMsg && <p className="font-label text-label-sm text-success">{locMsg}</p>}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={locating}
+                onClick={detectKitchenLocation}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-sm font-semibold transition-colors disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-[16px]">my_location</span>
+                <span>{locating ? 'Detecting...' : 'Use My Current Location'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={saveKitchenLocation}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-success hover:opacity-95 text-on-success font-label text-label-sm font-semibold transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">save</span>
+                <span>Save Location</span>
+              </button>
+              {kitchenLat && kitchenLng && (
+                <a
+                  href={`https://www.openstreetmap.org/?mlat=${encodeURIComponent(kitchenLat)}&mlon=${encodeURIComponent(kitchenLng)}#map=17/${encodeURIComponent(kitchenLat)}/${encodeURIComponent(kitchenLng)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-sm text-brand-dark transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]">map</span>
+                  <span>View on Map</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setMapPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-purple-tint hover:bg-brand-purple hover:text-white text-on-purple-tint font-label text-label-sm font-semibold transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">add_location_alt</span>
+                <span>Set Pin on Map</span>
+              </button>
+            </div>
+          </section>
+
+          {mapPickerOpen && (
+            <PartnerMapPickerModal
+              initialLat={kitchenLat}
+              initialLng={kitchenLng}
+              onClose={() => setMapPickerOpen(false)}
+              onConfirm={(latStr, lngStr, addr) => {
+                setKitchenLat(latStr);
+                setKitchenLng(lngStr);
+                const finalAddr = addr || kitchenAddress.trim();
+                if (addr) setKitchenAddress(addr);
+                if (restaurant?.id) {
+                  localStorage.setItem(
+                    `decuise_partner_location_${restaurant.id}`,
+                    JSON.stringify({ lat: latStr, lng: lngStr, address: finalAddr })
+                  );
+                }
+                setLocError('');
+                setLocMsg('Kitchen pin updated and saved!');
+                setMapPickerOpen(false);
+              }}
+            />
+          )}
+
+          {/* Address & Store Snapshot */}
+          <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-9 h-9 rounded-xl bg-purple-tint text-brand-purple inline-flex items-center justify-center">
+                <span className="material-symbols-outlined text-[20px]">location_on</span>
+              </span>
+              <div>
+                <h3 className="font-headline text-title-md font-bold text-brand-dark">Location &amp; Store Summary</h3>
+                <p className="font-body text-[12px] text-muted-text">Managed by decuIse Admin for verified kitchens</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <div className="rounded-xl bg-surface-subtle p-3">
+                <div className="font-label text-[10px] uppercase text-muted-text">Rating</div>
+                <div className="font-headline text-title-md text-brand-dark tabular-nums">
+                  {Number(restaurant?.rating_avg || 0).toFixed(1)} ★
+                </div>
+              </div>
+              <div className="rounded-xl bg-surface-subtle p-3">
+                <div className="font-label text-[10px] uppercase text-muted-text">Reviews</div>
+                <div className="font-headline text-title-md text-brand-dark tabular-nums">
+                  {restaurant?.rating_count || 0}
+                </div>
+              </div>
+              <div className="rounded-xl bg-surface-subtle p-3">
+                <div className="font-label text-[10px] uppercase text-muted-text">Min Order</div>
+                <div className="font-headline text-title-md text-brand-dark tabular-nums">
+                  {restaurant?.min_order_minor ? formatMoney(restaurant.min_order_minor) : 'None'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-surface-subtle p-3">
+                <div className="font-label text-[10px] uppercase text-muted-text">City</div>
+                <div className="font-headline text-title-md text-brand-dark truncate">
+                  {restaurant?.city || 'Local'}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Right Column: Live Customer Card Preview */}
+        <div className="flex flex-col gap-5">
+          {/* Live Customer App Preview */}
+          <section className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className="font-label text-label-sm uppercase tracking-wider text-muted-text">
+                Customer App Preview
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-surface-subtle font-label text-[10px] text-muted-text">
+                Live
+              </span>
+            </div>
+
+            <div className="rounded-2xl border border-brand-light overflow-hidden bg-surface">
+              <div className={`relative aspect-[16/10] bg-surface-subtle overflow-hidden ${!isOpen ? 'grayscale opacity-75' : ''}`}>
+                {previewCover ? (
+                  <img src={previewCover} alt={displayName} className="w-full h-full object-cover" />
+                ) : (
+                  <div className="w-full h-full bg-brand-dark flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[42px] text-brand-yellow/80">restaurant</span>
+                  </div>
+                )}
+                <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent" />
+                <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-brand-yellow text-brand-dark font-label text-[11px] font-semibold">
+                    {restaurant?.min_order_minor ? `Min ${formatMoney(restaurant.min_order_minor)}` : 'No Min Order'}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full font-label text-[11px] font-semibold ${
+                      isOpen ? 'bg-brand-purple text-brand-white' : 'bg-error text-on-error'
+                    }`}
+                  >
+                    {isOpen ? 'ONLINE' : 'OFFLINE'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3.5 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-headline text-title-md text-brand-dark truncate">{displayName}</span>
+                  <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-success/15 text-success font-label text-[11px] shrink-0">
+                    <span className="material-symbols-outlined text-[12px]">star</span>
+                    {Number(restaurant?.rating_avg || 5).toFixed(1)}
+                  </span>
+                </div>
+                <div className="font-label text-[11px] text-brand-dark">
+                  {prepMins}–{Number(prepMins) + 10} mins · {isDelivery ? 'Local Delivery' : 'Pickup Only'}
+                </div>
+                <p className="font-body text-[12px] text-muted-text line-clamp-2">
+                  {desc || 'Add a description to tell customers what makes your kitchen special.'}
+                </p>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
-      <div>
-        <label className="block font-label text-label-md mb-1">Description</label>
-        <textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
-      </div>
-      {saved && <p className="font-label text-label-md text-success">{saved}</p>}
-      <button type="submit" className="self-start px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Save Changes</button>
+
+      {/* Compliance & Verification Documents (6 Cards) */}
+      <section className="flex flex-col gap-4 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-headline text-headline-sm font-bold text-brand-dark">
+              Compliance &amp; Verification Documents
+            </h3>
+            <p className="font-body text-body-sm text-muted-text">
+              Upload your kitchen licenses, tax documents, and payout proof for verification.
+            </p>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-purple-tint text-on-purple-tint font-label text-label-sm">
+            Saved on Save Changes
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {/* 1. FSSAI Certificate */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-success/10 text-success inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">verified_user</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.fssaiFile || docs.fssaiNumber.length === 14 ? 'bg-success/15 text-success' : 'bg-orange-tint text-brand-orange'}`}>
+                  {docs.fssaiFile || docs.fssaiNumber.length === 14 ? 'Added' : 'Required'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">FSSAI Certificate</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Proof of food safety registration or license based on kitchen size and sales.
+              </p>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={14}
+                value={docs.fssaiNumber}
+                onChange={(e) => setDocs((d) => ({ ...d, fssaiNumber: e.target.value.replace(/\D/g, '').slice(0, 14) }))}
+                placeholder="14-digit FSSAI number"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3 py-2 text-body-sm font-mono focus:ring-0"
+              />
+            </div>
+            <label className="cursor-pointer w-full py-2 px-3 rounded-xl border border-dashed border-brand-orange/40 bg-orange-tint/40 hover:bg-orange-tint text-center font-label text-label-sm text-brand-orange truncate transition-colors">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                {docs.fssaiFile || 'Upload FSSAI Copy'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                className="sr-only"
+                onChange={(e) => setDocs((d) => ({ ...d, fssaiFile: e.target.files?.[0]?.name || d.fssaiFile }))}
+              />
+            </label>
+          </div>
+
+          {/* 2. PAN Card */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">credit_card</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.panFile || docs.panNumber.length === 10 ? 'bg-success/15 text-success' : 'bg-orange-tint text-brand-orange'}`}>
+                  {docs.panFile || docs.panNumber.length === 10 ? 'Added' : 'Required'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">PAN Card</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Owner&apos;s personal PAN (for sole owners/home kitchens) or business PAN (for firms).
+              </p>
+              <input
+                type="text"
+                maxLength={10}
+                value={docs.panNumber}
+                onChange={(e) => setDocs((d) => ({ ...d, panNumber: e.target.value.toUpperCase().slice(0, 10) }))}
+                placeholder="10-character PAN (e.g. ABCDE1234F)"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3 py-2 text-body-sm font-mono uppercase focus:ring-0"
+              />
+            </div>
+            <label className="cursor-pointer w-full py-2 px-3 rounded-xl border border-dashed border-brand-orange/40 bg-orange-tint/40 hover:bg-orange-tint text-center font-label text-label-sm text-brand-orange truncate transition-colors">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                {docs.panFile || 'Upload PAN Card'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                className="sr-only"
+                onChange={(e) => setDocs((d) => ({ ...d, panFile: e.target.files?.[0]?.name || d.panFile }))}
+              />
+            </label>
+          </div>
+
+          {/* 3. Bank Account Proof */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-purple-tint text-brand-purple inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">account_balance</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.bankFile ? 'bg-success/15 text-success' : 'bg-orange-tint text-brand-orange'}`}>
+                  {docs.bankFile ? 'Added' : 'Required'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">Bank Account Proof</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Cancelled cheque, passbook copy, or bank statement for payouts.
+              </p>
+            </div>
+            <label className="cursor-pointer w-full py-2 px-3 rounded-xl border border-dashed border-brand-orange/40 bg-orange-tint/40 hover:bg-orange-tint text-center font-label text-label-sm text-brand-orange truncate transition-colors">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                {docs.bankFile || 'Upload Cheque / Statement'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                className="sr-only"
+                onChange={(e) => setDocs((d) => ({ ...d, bankFile: e.target.files?.[0]?.name || d.bankFile }))}
+              />
+            </label>
+          </div>
+
+          {/* 4. Menu & Food Photos */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-brand-yellow/50 text-brand-dark inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">photo_library</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.menuFile ? 'bg-success/15 text-success' : 'bg-orange-tint text-brand-orange'}`}>
+                  {docs.menuFile ? 'Added' : 'Required'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">Menu &amp; Food Photos</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Item list with prices, veg/non-veg labels, and clear dish/kitchen photos.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Link
+                to="/menu"
+                className="px-3 py-2 rounded-xl bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-sm text-brand-dark shrink-0"
+              >
+                Open Menu
+              </Link>
+              <label className="cursor-pointer flex-1 py-2 px-3 rounded-xl border border-dashed border-brand-orange/40 bg-orange-tint/40 hover:bg-orange-tint text-center font-label text-label-sm text-brand-orange truncate transition-colors">
+                {docs.menuFile || 'Upload Photos'}
+                <input
+                  type="file"
+                  accept=".pdf,image/*"
+                  className="sr-only"
+                  onChange={(e) => setDocs((d) => ({ ...d, menuFile: e.target.files?.[0]?.name || d.menuFile }))}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* 5. GST Certificate */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-surface-subtle text-brand-dark inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">receipt_long</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.gstFile || docs.gstNumber ? 'bg-success/15 text-success' : 'bg-surface-subtle text-muted-text'}`}>
+                  {docs.gstFile || docs.gstNumber ? 'Added' : 'Optional'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">GST Certificate</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Needed only if the business is registered for GST.
+              </p>
+              <input
+                type="text"
+                maxLength={15}
+                value={docs.gstNumber}
+                onChange={(e) => setDocs((d) => ({ ...d, gstNumber: e.target.value.toUpperCase().slice(0, 15) }))}
+                placeholder="15-character GSTIN (if applicable)"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3 py-2 text-body-sm font-mono uppercase focus:ring-0"
+              />
+            </div>
+            <label className="cursor-pointer w-full py-2 px-3 rounded-xl border border-dashed border-brand-light bg-surface-subtle/60 hover:bg-surface-subtle text-center font-label text-label-sm text-brand-dark truncate transition-colors">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                {docs.gstFile || 'Upload GST Certificate'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                className="sr-only"
+                onChange={(e) => setDocs((d) => ({ ...d, gstFile: e.target.files?.[0]?.name || d.gstFile }))}
+              />
+            </label>
+          </div>
+
+          {/* 6. Address / Shop Proof */}
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col justify-between gap-3">
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="w-10 h-10 rounded-xl bg-surface-subtle text-brand-dark inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[22px]">home_work</span>
+                </span>
+                <span className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${docs.addressFile ? 'bg-success/15 text-success' : 'bg-surface-subtle text-muted-text'}`}>
+                  {docs.addressFile ? 'Added' : 'Optional'}
+                </span>
+              </div>
+              <h4 className="font-headline text-title-md font-bold text-brand-dark">Address / Shop Proof</h4>
+              <p className="font-body text-[12px] text-muted-text leading-snug">
+                Rent agreement, utility bill, shop license, or sample bill during verification.
+              </p>
+            </div>
+            <label className="cursor-pointer w-full py-2 px-3 rounded-xl border border-dashed border-brand-light bg-surface-subtle/60 hover:bg-surface-subtle text-center font-label text-label-sm text-brand-dark truncate transition-colors">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]">upload_file</span>
+                {docs.addressFile || 'Upload Shop / Address Proof'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                className="sr-only"
+                onChange={(e) => setDocs((d) => ({ ...d, addressFile: e.target.files?.[0]?.name || d.addressFile }))}
+              />
+            </label>
+          </div>
+        </div>
+      </section>
     </form>
   );
 };
@@ -1401,8 +2261,13 @@ interface PartnerCommissionPayload {
   };
 }
 
+type CommissionFilter = 'ALL' | 'PENDING' | 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
+
 export const PartnerCommissionPage: React.FC = () => {
   const [data, setData] = useState<PartnerCommissionPayload | null>(null);
+  const [filter, setFilter] = useState<CommissionFilter>('ALL');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
   const load = () =>
     apiClient.get<PartnerCommissionPayload>('/api/v1/partner/commission-summary').then((r) => setData(r.data ?? null));
@@ -1425,10 +2290,135 @@ export const PartnerCommissionPage: React.FC = () => {
     );
   }
 
-  const { overall, online, cod } = data.summary;
+  const allTransactions = data.transactions ?? [];
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfWeek = startOfToday - now.getDay() * 86400000;
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+  const filteredTransactions = allTransactions.filter((tx) => {
+    const txTime = new Date(tx.created_at).getTime();
+    if (filter === 'PENDING') {
+      return !tx.rider_payment_confirmed || tx.payment_status !== 'PAID';
+    }
+    if (filter === 'TODAY') {
+      return txTime >= startOfToday;
+    }
+    if (filter === 'WEEK') {
+      return txTime >= startOfWeek;
+    }
+    if (filter === 'MONTH') {
+      return txTime >= startOfMonth;
+    }
+    if (filter === 'CUSTOM') {
+      if (startDate) {
+        const s = new Date(`${startDate}T00:00:00`).getTime();
+        if (txTime < s) return false;
+      }
+      if (endDate) {
+        const e = new Date(`${endDate}T23:59:59.999`).getTime();
+        if (txTime > e) return false;
+      }
+      return true;
+    }
+    return true;
+  });
+
+  const isFiltered = filter !== 'ALL';
+  const sumBucket = (list: typeof filteredTransactions) => ({
+    orders: list.length,
+    confirmed_by_rider: list.filter((t) => t.rider_payment_confirmed).length,
+    gross_sales_minor: list.reduce((s, t) => s + Number(t.gross_sales_minor || 0), 0),
+    commission_to_decuise_minor: list.reduce((s, t) => s + Number(t.commission_minor || 0), 0),
+    net_to_restaurant_minor: list.reduce((s, t) => s + Number(t.restaurant_share_minor || 0), 0),
+  });
+
+  const overall = isFiltered ? sumBucket(filteredTransactions) : data.summary.overall;
+  const online = isFiltered
+    ? sumBucket(filteredTransactions.filter((t) => t.payment_method !== 'CASH_ON_DELIVERY'))
+    : data.summary.online;
+  const cod = isFiltered
+    ? sumBucket(filteredTransactions.filter((t) => t.payment_method === 'CASH_ON_DELIVERY'))
+    : data.summary.cod;
+
+  const filterButtons: Array<{ key: CommissionFilter; label: string; icon: string }> = [
+    { key: 'ALL', label: 'All', icon: 'apps' },
+    { key: 'PENDING', label: 'Pending', icon: 'pending_actions' },
+    { key: 'TODAY', label: 'Today', icon: 'today' },
+    { key: 'WEEK', label: 'This Week', icon: 'date_range' },
+    { key: 'MONTH', label: 'This Month', icon: 'calendar_month' },
+    { key: 'CUSTOM', label: 'Select Dates', icon: 'edit_calendar' },
+  ];
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
+      {/* Filter Bar */}
+      <div className="bg-brand-white border border-brand-light rounded-2xl p-3.5 shadow-sm flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {filterButtons.map((btn) => {
+              const active = filter === btn.key;
+              return (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => setFilter(btn.key)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full font-label text-label-sm transition-colors ${
+                    active
+                      ? 'bg-brand-orange text-on-brand-orange font-semibold shadow-sm'
+                      : 'bg-surface-subtle text-brand-dark hover:bg-orange-tint hover:text-brand-orange'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                    {btn.icon}
+                  </span>
+                  <span>{btn.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <span className="font-label text-label-sm text-muted-text px-2">
+            Showing <strong className="text-brand-dark">{filteredTransactions.length}</strong> of {allTransactions.length} orders
+          </span>
+        </div>
+
+        {filter === 'CUSTOM' && (
+          <div className="flex flex-wrap items-center gap-3 pt-2.5 border-t border-brand-light/70">
+            <label className="inline-flex items-center gap-2 font-label text-label-sm text-muted-text">
+              <span>From</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="rounded-xl bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm text-brand-dark focus:border-brand-orange focus:ring-0"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 font-label text-label-sm text-muted-text">
+              <span>To</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="rounded-xl bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm text-brand-dark focus:border-brand-orange focus:ring-0"
+              />
+            </label>
+            {(startDate || endDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStartDate('');
+                  setEndDate('');
+                }}
+                className="px-3 py-1.5 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark font-label text-label-sm"
+              >
+                Clear Dates
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 tabular-nums">
         <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-2">
           <span className="font-label text-label-sm uppercase text-muted-text">Overall ({overall.orders} Orders)</span>
@@ -1511,7 +2501,12 @@ export const PartnerCommissionPage: React.FC = () => {
       <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
         <h2 className="font-headline text-headline-sm text-brand-dark mb-4">Detailed Order Transactions</h2>
         <div className="flex flex-col gap-4">
-          {(data.transactions ?? []).map((tx) => (
+          {filteredTransactions.length === 0 ? (
+            <div className="p-8 text-center font-body text-body-sm text-muted-text bg-surface-subtle rounded-xl border border-brand-light">
+              No transactions matched the selected filter.
+            </div>
+          ) : (
+            filteredTransactions.map((tx) => (
             <div key={tx.id} className="border border-brand-light rounded-lg p-4 flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-brand-light">
                 <div className="flex items-center gap-3">
@@ -1545,7 +2540,8 @@ export const PartnerCommissionPage: React.FC = () => {
                 ))}
               </div>
             </div>
-          ))}
+          ))
+          )}
         </div>
       </div>
     </div>

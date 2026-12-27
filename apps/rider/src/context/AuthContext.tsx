@@ -1,6 +1,29 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User } from '@decuise/shared-types';
-import { apiClient, firebaseService, setRiderToken } from '../lib/env';
+import { apiClient, firebaseService, getRiderToken, setRiderToken } from '../lib/env';
+
+const RIDER_USER_KEY = 'decuise_rider_user';
+
+function readStoredUser(): User | null {
+  try {
+    const raw = localStorage.getItem(RIDER_USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeUser(u: User | null): void {
+  try {
+    if (u) {
+      localStorage.setItem(RIDER_USER_KEY, JSON.stringify(u));
+    } else {
+      localStorage.removeItem(RIDER_USER_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface AuthContextValue {
   user: User | null;
@@ -13,21 +36,34 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<User | null>(() => (getRiderToken() ? readStoredUser() : null));
+  const [loading, setLoading] = useState(() => Boolean(getRiderToken() && !readStoredUser()));
 
   const loadRider = async () => {
+    const token = getRiderToken();
+    if (!token) {
+      storeUser(null);
+      setUser(null);
+      return;
+    }
     try {
       const res = await apiClient.get<User>('/api/v1/auth/me');
       if (res.data?.role === 'RIDER') {
         setUser(res.data);
+        storeUser(res.data);
       } else {
         setRiderToken(null);
+        storeUser(null);
         setUser(null);
       }
-    } catch {
-      setRiderToken(null);
-      setUser(null);
+    } catch (err) {
+      // Only clear stored session on real 401/403 auth errors, not temporary network blips
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('401') || msg.includes('403') || msg.includes('unauthorized') || msg.includes('invalid') || msg.includes('expired')) {
+        setRiderToken(null);
+        storeUser(null);
+        setUser(null);
+      }
     }
   };
 
@@ -52,7 +88,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (res.data) {
       setRiderToken(res.data.token);
-      setUser({
+      const nextUser: User = {
         id: res.data.user_id,
         firebase_uid: '',
         email: res.data.email,
@@ -64,7 +100,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         rider_id: res.data.rider_id,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      });
+      };
+      storeUser(nextUser);
+      setUser(nextUser);
     }
   };
 
@@ -80,6 +118,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     setRiderToken(null);
+    storeUser(null);
     await apiClient.post('/api/v1/auth/logout-session', {}).catch(() => {});
     if (firebaseService.isConfigured) await firebaseService.logout();
     setUser(null);

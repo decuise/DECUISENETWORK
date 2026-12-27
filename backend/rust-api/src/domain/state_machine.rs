@@ -76,6 +76,7 @@ pub fn validate_order_transition(
         (OrderStatus::Pending, OrderStatus::Confirmed)
             | (OrderStatus::Confirmed, OrderStatus::Preparing)
             | (OrderStatus::Preparing, OrderStatus::ReadyForPickup)
+            | (OrderStatus::Preparing, OrderStatus::RiderAssigned)
             | (OrderStatus::ReadyForPickup, OrderStatus::RiderAssigned)
             | (OrderStatus::RiderAssigned, OrderStatus::PickedUp)
             | (OrderStatus::PickedUp, OrderStatus::OutForDelivery)

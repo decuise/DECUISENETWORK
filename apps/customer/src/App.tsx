@@ -16,9 +16,14 @@ import {
   OnboardingWelcomePage,
 } from './pages/OnboardingPages';
 import { HomeDiscoveryPage, RestaurantMenuPage } from './pages/DiscoveryPages';
+import { SearchPage } from './pages/SearchPage';
 import { CartAndCheckoutPage } from './pages/CartCheckoutPages';
 import { OrderHistoryPage, OrderTrackingPage } from './pages/OrderPages';
+import { PaymentStatusPage } from './pages/PaymentStatusPage';
 import { AddressesPage, FavouritesPage, NotificationsPage, PaymentsHistoryPage, ProfilePage, SupportPage } from './pages/AccountPages';
+import { ComingSoonPage } from './pages/ComingSoonPage';
+
+const DEV_UNLOCK_KEY = 'decuise_dev_unlocked';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -29,12 +34,60 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
 export const App: React.FC = () => {
   const [showNativeIntro, setShowNativeIntro] = useState(() => Capacitor.isNativePlatform());
+  const [devUnlocked, setDevUnlocked] = useState(() => {
+    if (Capacitor.isNativePlatform()) return true;
+    try {
+      return localStorage.getItem(DEV_UNLOCK_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && e.shiftKey && (e.key === 'B' || e.key === 'b' || e.code === 'KeyB')) {
+        e.preventDefault();
+        setDevUnlocked((prev) => {
+          const next = !prev;
+          try {
+            if (next) {
+              localStorage.setItem(DEV_UNLOCK_KEY, 'true');
+            } else {
+              localStorage.removeItem(DEV_UNLOCK_KEY);
+            }
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!showNativeIntro) return;
     const t = setTimeout(() => setShowNativeIntro(false), 2100);
     return () => clearTimeout(t);
   }, [showNativeIntro]);
+
+  if (!devUnlocked) {
+    return (
+      <>
+        {showNativeIntro && (
+          <div
+            className="fixed inset-0 z-[100] bg-brand-white flex items-center justify-center"
+            role="status"
+            aria-label="Loading Decuise"
+          >
+            <DecuiseWritingAnimation showWelcome />
+          </div>
+        )}
+        <ComingSoonPage />
+      </>
+    );
+  }
 
   return (
     <BrowserRouter>
@@ -63,12 +116,14 @@ export const App: React.FC = () => {
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/" element={<CustomerShell><HomeDiscoveryPage /></CustomerShell>} />
+            <Route path="/search" element={<CustomerShell hideMobileHeader><SearchPage /></CustomerShell>} />
             <Route path="/discover" element={<Navigate to="/" replace />} />
             <Route path="/restaurants/:id" element={<CustomerShell><RestaurantMenuPage /></CustomerShell>} />
             <Route path="/cart" element={<CustomerShell><CartAndCheckoutPage /></CustomerShell>} />
             <Route path="/favourites" element={<ProtectedRoute><CustomerShell><FavouritesPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/orders" element={<ProtectedRoute><CustomerShell><OrderHistoryPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/orders/:id/track" element={<ProtectedRoute><CustomerShell><OrderTrackingPage /></CustomerShell></ProtectedRoute>} />
+            <Route path="/orders/:id/payment" element={<ProtectedRoute><PaymentStatusPage /></ProtectedRoute>} />
             <Route path="/addresses" element={<ProtectedRoute><CustomerShell><AddressesPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/payments" element={<ProtectedRoute><CustomerShell><PaymentsHistoryPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/notifications" element={<ProtectedRoute><CustomerShell><NotificationsPage /></CustomerShell></ProtectedRoute>} />

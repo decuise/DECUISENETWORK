@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Decuise Partner</string>
+    <string name="title_activity_main">Decuise Partner</string>
+    <string name="package_name">com.decuise.partner</string>
+    <string name="custom_url_scheme">com.decuise.partner</string>
+</resources>

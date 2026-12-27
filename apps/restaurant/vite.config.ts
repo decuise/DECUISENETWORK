@@ -6,5 +6,14 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5174,
+    proxy: {
+      '/api': {
+        target: 'https://api.decuise.in',
+        changeOrigin: true,
+        headers: {
+          Origin: 'https://partner.decuise.in',
+        },
+      },
+    },
   },
 });

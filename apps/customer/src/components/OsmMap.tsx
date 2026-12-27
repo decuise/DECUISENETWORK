@@ -18,9 +18,82 @@ function createPinIcon(color: string, innerIcon = '') {
   });
 }
 
+function createHomeIcon() {
+  return L.divIcon({
+    className: 'decuise-map-pin',
+    html: `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
+      <div style="width:36px;height:36px;border-radius:9999px;background:#24231F;border:2.5px solid #FFFFFF;box-shadow:0 4px 12px rgba(36,35,31,0.3);display:flex;align-items:center;justify-content:center;color:#FFFFFF;">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>
+      </div>
+      <div style="width:4px;height:4px;border-radius:9999px;background:#24231F;margin-top:-2px;"></div>
+      <span style="padding:3px 10px;border-radius:8px;background:#FFFFFF;color:#24231F;font-size:10.5px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;box-shadow:0 2px 8px rgba(36,35,31,0.16);white-space:nowrap;">HOME</span>
+    </div>`,
+    iconSize: [64, 68],
+    iconAnchor: [32, 38],
+    popupAnchor: [0, -34],
+  });
+}
+
+function createRestaurantIcon(label: string) {
+  const safeLabel = label.length > 20 ? `${label.slice(0, 19)}…` : label;
+  return L.divIcon({
+    className: 'decuise-map-pin',
+    html: `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
+      <div style="width:36px;height:36px;border-radius:9999px;background:#24231F;border:2.5px solid #FFFFFF;box-shadow:0 4px 12px rgba(36,35,31,0.3);display:flex;align-items:center;justify-content:center;color:#FFFFFF;">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>
+      </div>
+      <div style="width:4px;height:4px;border-radius:9999px;background:#24231F;margin-top:-2px;"></div>
+      <span style="padding:3px 10px;border-radius:8px;background:#FFFFFF;color:#24231F;font-size:10px;font-weight:700;letter-spacing:0.03em;text-transform:uppercase;box-shadow:0 2px 8px rgba(36,35,31,0.16);white-space:nowrap;">${safeLabel}</span>
+    </div>`,
+    iconSize: [140, 68],
+    iconAnchor: [70, 38],
+    popupAnchor: [0, -34],
+  });
+}
+
+function createRiderIcon() {
+  return L.divIcon({
+    className: 'decuise-map-pin decuise-rider-marker',
+    html: `<div style="width:52px;height:52px;display:flex;align-items:center;justify-content:center;">
+      <img src="/rider-icon.png" alt="decuise rider" style="width:52px;height:52px;object-fit:contain;filter:drop-shadow(0 3px 6px rgba(36,35,31,0.32));pointer-events:none;" />
+    </div>`,
+    iconSize: [52, 52],
+    iconAnchor: [26, 26],
+    popupAnchor: [0, -24],
+  });
+}
+
+/**
+ * Generates a gentle curved quadratic Bezier arc between two lat/lng points
+ * for the pre-rider dotted line (Image 1 style).
+ */
+function buildCurvedArc(from: [number, number], to: [number, number], segments = 28): [number, number][] {
+  const midLat = (from[0] + to[0]) / 2;
+  const midLng = (from[1] + to[1]) / 2;
+  const dLat = to[0] - from[0];
+  const dLng = to[1] - from[1];
+  const dist = Math.hypot(dLat, dLng) || 0.001;
+  // Offset perpendicular to line for a graceful gentle curve
+  const offset = dist * 0.14;
+  const ctrlLat = midLat + (-dLng / dist) * offset;
+  const ctrlLng = midLng + (dLat / dist) * offset;
+
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const inv = 1 - t;
+    pts.push([
+      inv * inv * from[0] + 2 * inv * t * ctrlLat + t * t * to[0],
+      inv * inv * from[1] + 2 * inv * t * ctrlLng + t * t * to[1],
+    ]);
+  }
+  return pts;
+}
+
 const DEFAULT_CENTER: [number, number] = [16.5449, 81.5212]; // Bhimavaram fallback
-const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+// 100% free OpenStreetMap tiles (no API key ever) styled with .decuise-clean-map CSS filter
+const CLEAN_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const CLEAN_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
 export interface AddressPickerMapProps {
   latitude: number;
@@ -54,12 +127,13 @@ export const AddressPickerMap: React.FC<AddressPickerMapProps> = ({
     const map = L.map(containerRef.current, {
       center: [initialLat, initialLng],
       zoom: hasCoords ? 16 : 13,
-      zoomControl: true,
+      zoomControl: false,
       attributionControl: true,
     });
+    L.control.zoom({ position: 'topright' }).addTo(map);
 
-    L.tileLayer(OSM_TILE_URL, {
-      attribution: OSM_ATTRIBUTION,
+    L.tileLayer(CLEAN_TILE_URL, {
+      attribution: CLEAN_ATTRIBUTION,
       maxZoom: 19,
     }).addTo(map);
 
@@ -104,7 +178,7 @@ export const AddressPickerMap: React.FC<AddressPickerMapProps> = ({
     }
   }, [latitude, longitude, hasCoords]);
 
-  return <div ref={containerRef} className={`${className} z-0`} aria-label="Delivery location map" />;
+  return <div ref={containerRef} className={`${className} decuise-clean-map z-0`} aria-label="Delivery location map" />;
 };
 
 /**
@@ -135,7 +209,7 @@ export const MiniMapPreview: React.FC<{
       boxZoom: false,
       keyboard: false,
     });
-    L.tileLayer(OSM_TILE_URL, { maxZoom: 18 }).addTo(map);
+    L.tileLayer(CLEAN_TILE_URL, { maxZoom: 18 }).addTo(map);
     L.marker([lat, lng], { icon: createPinIcon('#6D4AA6') }).addTo(map);
     mapRef.current = map;
     const t = setTimeout(() => map.invalidateSize(), 150);
@@ -153,7 +227,7 @@ export const MiniMapPreview: React.FC<{
       title="Adjust location on map"
       className="relative w-14 h-14 shrink-0 rounded-xl overflow-hidden border border-brand-light bg-[#F3EEFA] cursor-pointer"
     >
-      <div ref={containerRef} className="w-full h-full pointer-events-none" />
+      <div ref={containerRef} className="w-full h-full pointer-events-none decuise-clean-map" />
     </button>
   );
 };
@@ -161,46 +235,90 @@ export const MiniMapPreview: React.FC<{
 export interface DeliveryTrackingMapProps {
   customerLat?: number | null;
   customerLng?: number | null;
+  restaurantLat?: number | null;
+  restaurantLng?: number | null;
   riderLat?: number | null;
   riderLng?: number | null;
   restaurantName?: string;
+  orderStatus?: string;
+  showRoute?: boolean;
   className?: string;
 }
 
+function isValidCoord(lat?: number | null, lng?: number | null): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    (lat !== 0 || lng !== 0)
+  );
+}
+
 /**
- * Live delivery tracking map using OpenStreetMap + optional free OSRM road route polyline.
+ * Live delivery tracking map using OpenStreetMap + free OSRM road route polyline.
+ * - PENDING: shows restaurant & home markers without a route line yet
+ * - CONFIRMED / PREPARING / READY_FOR_PICKUP: draws road route Restaurant -> Home
+ * - RIDER_ASSIGNED / PICKED_UP / OUT_FOR_DELIVERY: draws live Rider -> Home (or Restaurant -> Home fallback)
+ * - DELIVERED / CANCELLED: removes the route line and rider/restaurant pins cleanly
  */
 export const DeliveryTrackingMap: React.FC<DeliveryTrackingMapProps> = ({
   customerLat,
   customerLng,
+  restaurantLat,
+  restaurantLng,
   riderLat,
   riderLng,
   restaurantName = 'Restaurant',
-  className = 'w-full h-[260px] rounded-xl overflow-hidden border border-brand-light',
+  orderStatus = 'PENDING',
+  showRoute,
+  className = 'w-full h-[360px] sm:h-[400px] rounded-2xl overflow-hidden border border-brand-light',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const routeRef = useRef<L.Polyline | null>(null);
   const riderMarkerRef = useRef<L.Marker | null>(null);
+  const restaurantMarkerRef = useRef<L.Marker | null>(null);
   const customerMarkerRef = useRef<L.Marker | null>(null);
+  const lastRouteKeyRef = useRef<string>('');
+  const lastBoundsPointsRef = useRef<[number, number][]>([]);
 
-  const hasCustomer = typeof customerLat === 'number' && typeof customerLng === 'number' && (customerLat !== 0 || customerLng !== 0);
-  const hasRider = typeof riderLat === 'number' && typeof riderLng === 'number' && (riderLat !== 0 || riderLng !== 0);
-  const center: [number, number] = hasRider
-    ? [riderLat!, riderLng!]
-    : hasCustomer
-      ? [customerLat!, customerLng!]
-      : DEFAULT_CENTER;
+  const hasCustomer = isValidCoord(customerLat, customerLng);
+  const hasRestaurant = isValidCoord(restaurantLat, restaurantLng);
+  const hasRider = isValidCoord(riderLat, riderLng);
+
+  const isCompleted = orderStatus === 'DELIVERED' || orderStatus === 'CANCELLED';
+  const isPreRider =
+    orderStatus === 'PENDING' ||
+    orderStatus === 'CONFIRMED' ||
+    orderStatus === 'PREPARING' ||
+    orderStatus === 'READY_FOR_PICKUP';
+  const isRiderStage =
+    orderStatus === 'RIDER_ASSIGNED' ||
+    orderStatus === 'PICKED_UP' ||
+    orderStatus === 'OUT_FOR_DELIVERY';
+
+  const shouldShowRoute =
+    typeof showRoute === 'boolean' ? showRoute : !isCompleted;
+
+  const center: [number, number] = hasCustomer
+    ? [customerLat!, customerLng!]
+    : hasRestaurant
+      ? [restaurantLat!, restaurantLng!]
+      : hasRider
+        ? [riderLat!, riderLng!]
+        : DEFAULT_CENTER;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
       center,
-      zoom: 14,
-      zoomControl: true,
+      zoom: 15,
+      zoomControl: false,
     });
-    L.tileLayer(OSM_TILE_URL, {
-      attribution: OSM_ATTRIBUTION,
+    L.control.zoom({ position: 'topright' }).addTo(map);
+    L.tileLayer(CLEAN_TILE_URL, {
+      attribution: CLEAN_ATTRIBUTION,
       maxZoom: 19,
     }).addTo(map);
     mapRef.current = map;
@@ -211,7 +329,9 @@ export const DeliveryTrackingMap: React.FC<DeliveryTrackingMapProps> = ({
       mapRef.current = null;
       routeRef.current = null;
       riderMarkerRef.current = null;
+      restaurantMarkerRef.current = null;
       customerMarkerRef.current = null;
+      lastRouteKeyRef.current = '';
     };
   }, []);
 
@@ -219,72 +339,230 @@ export const DeliveryTrackingMap: React.FC<DeliveryTrackingMapProps> = ({
     const map = mapRef.current;
     if (!map) return;
 
-    const points: [number, number][] = [];
+    const boundsPoints: [number, number][] = [];
 
+    // Customer (Home) marker
     if (hasCustomer) {
       const cPos: [number, number] = [customerLat!, customerLng!];
-      points.push(cPos);
+      boundsPoints.push(cPos);
       if (!customerMarkerRef.current) {
-        customerMarkerRef.current = L.marker(cPos, { icon: createPinIcon('#6D4AA6', 'H') })
+        customerMarkerRef.current = L.marker(cPos, { icon: createHomeIcon() })
           .bindPopup('Delivery Address')
           .addTo(map);
       } else {
         customerMarkerRef.current.setLatLng(cPos);
       }
+    } else if (customerMarkerRef.current) {
+      customerMarkerRef.current.remove();
+      customerMarkerRef.current = null;
     }
 
-    if (hasRider) {
+    // Restaurant marker (hide once delivered/cancelled for a clean finished map)
+    if (hasRestaurant && !isCompleted) {
+      const restPos: [number, number] = [restaurantLat!, restaurantLng!];
+      boundsPoints.push(restPos);
+      if (!restaurantMarkerRef.current) {
+        restaurantMarkerRef.current = L.marker(restPos, { icon: createRestaurantIcon(restaurantName) })
+          .bindPopup(restaurantName)
+          .addTo(map);
+      } else {
+        restaurantMarkerRef.current.setLatLng(restPos);
+        restaurantMarkerRef.current.setIcon(createRestaurantIcon(restaurantName));
+      }
+    } else if (restaurantMarkerRef.current) {
+      restaurantMarkerRef.current.remove();
+      restaurantMarkerRef.current = null;
+    }
+
+    // Rider marker (only while rider stage is active & GPS is available)
+    if (hasRider && isRiderStage) {
       const rPos: [number, number] = [riderLat!, riderLng!];
-      points.push(rPos);
+      boundsPoints.push(rPos);
       if (!riderMarkerRef.current) {
-        riderMarkerRef.current = L.marker(rPos, { icon: createPinIcon('#D95326', 'R') })
+        riderMarkerRef.current = L.marker(rPos, { icon: createRiderIcon() })
           .bindPopup(`${restaurantName} Rider`)
           .addTo(map);
       } else {
         riderMarkerRef.current.setLatLng(rPos);
       }
+    } else if (riderMarkerRef.current) {
+      riderMarkerRef.current.remove();
+      riderMarkerRef.current = null;
     }
 
-    if (points.length === 2) {
-      const bounds = L.latLngBounds(points);
-      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+    // Save latest points for recenter button
+    lastBoundsPointsRef.current = boundsPoints;
 
-      // Free OSRM road route polyline
-      fetch(`https://router.project-osrm.org/route/v1/driving/${riderLng},${riderLat};${customerLng},${customerLat}?overview=full&geometries=geojson`)
+    // Remove route immediately when order is DELIVERED or CANCELLED
+    if (!shouldShowRoute) {
+      if (routeRef.current) {
+        routeRef.current.remove();
+        routeRef.current = null;
+      }
+      lastRouteKeyRef.current = '';
+      if (boundsPoints.length >= 2) {
+        map.fitBounds(L.latLngBounds(boundsPoints), { padding: [56, 56], maxZoom: 16 });
+      } else if (boundsPoints.length === 1) {
+        map.setView(boundsPoints[0], 15);
+      }
+      return;
+    }
+
+    // IMAGE 1 STYLE: Before rider picks up, show a graceful curved dotted arc Restaurant -> HOME
+    if (isPreRider) {
+      if (hasRestaurant && hasCustomer) {
+        const arcPoints = buildCurvedArc([restaurantLat!, restaurantLng!], [customerLat!, customerLng!]);
+        map.fitBounds(L.latLngBounds(boundsPoints), { padding: [70, 70], maxZoom: 16 });
+        if (routeRef.current) {
+          routeRef.current.setLatLngs(arcPoints);
+          routeRef.current.setStyle({
+            color: '#24231F',
+            weight: 2.8,
+            opacity: 0.72,
+            dashArray: '1, 8',
+            lineCap: 'round',
+          });
+        } else {
+          routeRef.current = L.polyline(arcPoints, {
+            color: '#24231F',
+            weight: 2.8,
+            opacity: 0.72,
+            dashArray: '1, 8',
+            lineCap: 'round',
+          }).addTo(map);
+        }
+        lastRouteKeyRef.current = 'arc';
+      } else if (boundsPoints.length === 1) {
+        map.setView(boundsPoints[0], 15);
+      }
+      return;
+    }
+
+    // IMAGE 2 STYLE: Rider accepted / picked up / out for delivery -> solid orange OSRM road route
+    let origin: [number, number] | null = null;
+    let destination: [number, number] | null = null;
+
+    if (orderStatus === 'OUT_FOR_DELIVERY' && hasRestaurant && hasCustomer) {
+      origin = [restaurantLat!, restaurantLng!];
+      destination = [customerLat!, customerLng!];
+    } else if (hasRider && orderStatus === 'PICKED_UP' && hasCustomer) {
+      origin = [riderLat!, riderLng!];
+      destination = [customerLat!, customerLng!];
+    } else if (hasRestaurant && hasCustomer) {
+      origin = [restaurantLat!, restaurantLng!];
+      destination = [customerLat!, customerLng!];
+    } else if (hasRider && hasCustomer) {
+      origin = [riderLat!, riderLng!];
+      destination = [customerLat!, customerLng!];
+    }
+
+    if (origin && destination) {
+      const routePoints: [number, number][] = boundsPoints.length >= 2 ? boundsPoints : [origin, destination];
+      map.fitBounds(L.latLngBounds(routePoints), { padding: [64, 64], maxZoom: 16 });
+
+      const routeKey = `road:${origin[0].toFixed(4)},${origin[1].toFixed(4)}->${destination[0].toFixed(4)},${destination[1].toFixed(4)}`;
+      if (lastRouteKeyRef.current === routeKey && routeRef.current) {
+        return;
+      }
+      lastRouteKeyRef.current = routeKey;
+
+      let cancelled = false;
+      const [oLat, oLng] = origin;
+      const [dLat, dLng] = destination;
+
+      // Free OSRM road route polyline (solid orange)
+      fetch(`https://router.project-osrm.org/route/v1/driving/${oLng},${oLat};${dLng},${dLat}?overview=full&geometries=geojson`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { routes?: Array<{ geometry?: { coordinates?: [number, number][] } }> } | null) => {
-          if (!mapRef.current) return;
+          if (cancelled || !mapRef.current) return;
           const coords = data?.routes?.[0]?.geometry?.coordinates;
           const latlngs: [number, number][] = coords
             ? coords.map(([lng, lat]) => [lat, lng])
-            : points;
+            : [origin!, destination!];
           if (routeRef.current) {
             routeRef.current.setLatLngs(latlngs);
+            routeRef.current.setStyle({
+              color: '#D95326',
+              weight: 4.5,
+              opacity: 0.96,
+              dashArray: coords ? '' : '6, 8',
+              lineCap: 'round',
+              lineJoin: 'round',
+            });
           } else {
             routeRef.current = L.polyline(latlngs, {
               color: '#D95326',
-              weight: 4,
-              opacity: 0.85,
+              weight: 4.5,
+              opacity: 0.96,
+              lineCap: 'round',
+              lineJoin: 'round',
               dashArray: coords ? undefined : '6, 8',
             }).addTo(mapRef.current);
           }
         })
         .catch(() => {
-          if (!mapRef.current) return;
+          if (cancelled || !mapRef.current) return;
           if (routeRef.current) {
-            routeRef.current.setLatLngs(points);
+            routeRef.current.setLatLngs([origin!, destination!]);
+            routeRef.current.setStyle({ color: '#D95326', dashArray: '6, 8', weight: 3.5 });
           } else {
-            routeRef.current = L.polyline(points, {
+            routeRef.current = L.polyline([origin!, destination!], {
               color: '#D95326',
-              weight: 3,
+              weight: 3.5,
               dashArray: '6, 8',
             }).addTo(mapRef.current);
           }
         });
-    } else if (points.length === 1) {
-      map.setView(points[0], 15);
-    }
-  }, [customerLat, customerLng, riderLat, riderLng, hasCustomer, hasRider, restaurantName]);
 
-  return <div ref={containerRef} className={`${className} z-0`} aria-label="Live delivery tracking map" />;
+      return () => {
+        cancelled = true;
+      };
+    } else if (boundsPoints.length >= 2) {
+      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [56, 56], maxZoom: 16 });
+    } else if (boundsPoints.length === 1) {
+      map.setView(boundsPoints[0], 15);
+    }
+  }, [
+    customerLat,
+    customerLng,
+    restaurantLat,
+    restaurantLng,
+    riderLat,
+    riderLng,
+    hasCustomer,
+    hasRestaurant,
+    hasRider,
+    restaurantName,
+    orderStatus,
+    isCompleted,
+    isPreRider,
+    isRiderStage,
+    shouldShowRoute,
+  ]);
+
+  const handleRecenter = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const pts = lastBoundsPointsRef.current;
+    if (pts.length >= 2) {
+      map.fitBounds(L.latLngBounds(pts), { padding: [64, 64], maxZoom: 16, animate: true });
+    } else if (pts.length === 1) {
+      map.setView(pts[0], 15, { animate: true });
+    }
+  };
+
+  return (
+    <div className={`relative ${className}`}>
+      <div ref={containerRef} className="w-full h-full decuise-clean-map z-0" aria-label="Live delivery tracking map" />
+      <button
+        type="button"
+        onClick={handleRecenter}
+        title="Recenter map"
+        aria-label="Recenter map"
+        className="absolute bottom-3 left-3 z-[400] w-10 h-10 rounded-full bg-white border border-brand-light shadow-md inline-flex items-center justify-center text-brand-orange hover:bg-orange-tint transition-colors"
+      >
+        <span className="material-symbols-outlined text-[20px]">my_location</span>
+      </button>
+    </div>
+  );
 };

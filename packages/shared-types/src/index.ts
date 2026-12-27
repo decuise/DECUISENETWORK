@@ -406,7 +406,9 @@ export interface PlatformSettings {
   currency: string;
   default_commission_bps: number;
   default_delivery_fee_minor: number;
+  delivery_fee_per_km_minor?: number;
   platform_fee_minor: number;
+  platform_fee_bps?: number;
   tax_bps: number;
   min_order_minor: number;
   assignment_timeout_seconds: number;

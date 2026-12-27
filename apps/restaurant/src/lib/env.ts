@@ -1,8 +1,8 @@
 import { ApiClient, DecuiseFirebaseService } from '@decuise/api-client';
 
 export const ENV = {
-  apiBaseUrl: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8787',
-  wsBaseUrl: import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:8787',
+  apiBaseUrl: import.meta.env.DEV ? '' : (import.meta.env.VITE_API_BASE_URL || 'https://api.decuise.in'),
+  wsBaseUrl: import.meta.env.VITE_WS_BASE_URL || 'wss://api.decuise.in',
   firebase: {
     apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
     authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',

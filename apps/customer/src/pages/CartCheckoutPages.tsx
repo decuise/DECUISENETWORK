@@ -60,6 +60,7 @@ export const CartAndCheckoutPage: React.FC = () => {
           instructions: i.instructions,
         })),
         coupon_code: coupon,
+        delivery_address_id: addressId || undefined,
       });
       setTotals(res.data ?? null);
     } catch (err) {
@@ -69,7 +70,7 @@ export const CartAndCheckoutPage: React.FC = () => {
 
   useEffect(() => {
     void recalculate(appliedCoupon);
-  }, [items, restaurantId, appliedCoupon]);
+  }, [items, restaurantId, appliedCoupon, addressId]);
 
   useEffect(() => {
     apiClient.get<PublicPaymentConfig>('/api/v1/payments/config').then((res) => {
@@ -143,16 +144,41 @@ export const CartAndCheckoutPage: React.FC = () => {
           provider?: string;
         }>('/api/v1/payments/initiate', {
           order_id: orderId,
-          redirect_url: `${window.location.origin}/orders/${orderId}/track`,
+          redirect_url: `${window.location.origin}/orders/${orderId}/payment`,
           cancel_url: `${window.location.origin}/cart`,
         });
+
+        const itemCount = items.reduce((s, i) => s + i.quantity, 0);
+        const totalMinor = totals?.total_minor ?? 0;
+
         if (payInit.data?.checkout_url) {
           const parsedUrl = new URL(payInit.data.checkout_url);
-          if (parsedUrl.protocol !== 'https:' && !import.meta.env.DEV) {
+          if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'upi:' && !import.meta.env.DEV) {
             throw new Error('Unsafe payment redirect URL blocked');
           }
           clearCart();
-          window.location.href = parsedUrl.toString();
+          navigate(`/orders/${orderId}/payment`, {
+            state: {
+              checkoutUrl: parsedUrl.toString(),
+              totalMinor,
+              itemCount,
+            },
+          });
+          return;
+        }
+
+        // Direct UPI fallback: build deep link and open the verifying screen
+        if (payConfig?.upi_id) {
+          const exactAmount = (totalMinor / 100).toFixed(2);
+          const upiUrl = `upi://pay?pa=${encodeURIComponent(payConfig.upi_id)}&pn=${encodeURIComponent(payConfig.upi_payee_name || 'decuise')}&am=${exactAmount}&cu=INR&tn=${encodeURIComponent('decuise Order')}&mode=02`;
+          clearCart();
+          navigate(`/orders/${orderId}/payment`, {
+            state: {
+              upiUrl,
+              totalMinor,
+              itemCount,
+            },
+          });
           return;
         }
       }
@@ -272,24 +298,143 @@ export const CartAndCheckoutPage: React.FC = () => {
           </div>
 
           <div>
-            <label className="block font-label text-label-md text-brand-dark mb-1.5">Payment Method</label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-              className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2.5 text-body-md focus:border-brand-dark focus:ring-0"
-            >
-              {(payConfig?.cod_enabled ?? true) && (
-                <option value="CASH_ON_DELIVERY">Cash on Delivery (Zero Fee)</option>
-              )}
-              {(payConfig?.upi_enabled ?? true) && (
-                <option value="ONLINE_WALLET">Direct UPI / Wallet (Zero Fee)</option>
-              )}
-              {(payConfig?.youpi_enabled || payConfig?.ownpay_enabled) && (
-                <option value="ONLINE_CARD">
-                  {payConfig?.youpi_enabled ? 'YouPI Pay — Instant UPI Gateway (Zero Fee)' : 'Online Payment Gateway'}
-                </option>
-              )}
-            </select>
+            <label className="block font-label text-label-md text-brand-dark mb-2">Payment Method</label>
+            <div className="flex flex-col gap-2.5" role="radiogroup" aria-label="Payment Method">
+              {(payConfig?.cod_enabled ?? true) && (() => {
+                const selected = paymentMethod === 'CASH_ON_DELIVERY';
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setPaymentMethod('CASH_ON_DELIVERY')}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center gap-3 ${
+                      selected
+                        ? 'border-brand-orange bg-orange-tint/35 ring-1 ring-brand-orange/25 shadow-sm'
+                        : 'border-brand-light bg-surface hover:border-brand-dark/30'
+                    }`}
+                  >
+                    <span
+                      className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'bg-brand-orange text-white' : 'bg-surface-subtle text-brand-dark'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">payments</span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-label text-label-md text-brand-dark font-semibold">
+                          Cash on Delivery
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-semibold">
+                          Zero Fee
+                        </span>
+                      </div>
+                      <p className="font-body text-[12px] text-muted-text mt-0.5">
+                        Pay with cash when your food arrives
+                      </p>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'border-brand-orange' : 'border-brand-light'
+                      }`}
+                    >
+                      {selected && <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              {(payConfig?.upi_enabled ?? true) && (() => {
+                const selected = paymentMethod === 'ONLINE_WALLET';
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setPaymentMethod('ONLINE_WALLET')}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center gap-3 ${
+                      selected
+                        ? 'border-brand-orange bg-orange-tint/35 ring-1 ring-brand-orange/25 shadow-sm'
+                        : 'border-brand-light bg-surface hover:border-brand-dark/30'
+                    }`}
+                  >
+                    <span
+                      className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'bg-brand-orange text-white' : 'bg-surface-subtle text-brand-dark'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">qr_code_2</span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-label text-label-md text-brand-dark font-semibold">
+                          Direct UPI / Wallet
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-semibold">
+                          Zero Fee
+                        </span>
+                      </div>
+                      <p className="font-body text-[12px] text-muted-text mt-0.5">
+                        Scan QR with PhonePe, GPay, or Paytm
+                      </p>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'border-brand-orange' : 'border-brand-light'
+                      }`}
+                    >
+                      {selected && <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              {(payConfig?.youpi_enabled || payConfig?.ownpay_enabled) && (() => {
+                const selected = paymentMethod === 'ONLINE_CARD';
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setPaymentMethod('ONLINE_CARD')}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center gap-3 ${
+                      selected
+                        ? 'border-brand-orange bg-orange-tint/35 ring-1 ring-brand-orange/25 shadow-sm'
+                        : 'border-brand-light bg-surface hover:border-brand-dark/30'
+                    }`}
+                  >
+                    <span
+                      className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'bg-brand-orange text-white' : 'bg-surface-subtle text-brand-dark'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">bolt</span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-label text-label-md text-brand-dark font-semibold">
+                          UPI Pay
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-semibold">
+                          Zero Fee
+                        </span>
+                      </div>
+                      <p className="font-body text-[12px] text-muted-text mt-0.5">
+                        Open any UPI app &amp; pay instantly
+                      </p>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                        selected ? 'border-brand-orange' : 'border-brand-light'
+                      }`}
+                    >
+                      {selected && <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />}
+                    </span>
+                  </button>
+                );
+              })()}
+            </div>
             {paymentMethod === 'ONLINE_CARD' && (
               <p className="mt-2 font-body text-body-xs text-brand-dark/80">
                 You will be redirected to our secure payment gateway to complete your zero-fee UPI payment.

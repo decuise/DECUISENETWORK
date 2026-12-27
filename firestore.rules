@@ -1,0 +1,19 @@
+  rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Allow food item images uploaded by Partner Portal (strict size & field check)
+    match /menu_item_images/{docId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['image_data', 'restaurant_id', 'content_type'])
+                            && request.resource.data.content_type == 'image/jpeg'
+                            && request.resource.data.image_data is string
+                            && request.resource.data.image_data.size() < 400000;
+      allow delete: if false;
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

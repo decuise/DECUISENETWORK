@@ -5,13 +5,14 @@ import { apiClient } from '../lib/env';
 
 const BASE_NAV_ITEMS = [
   { label: 'Overview', path: '/', icon: 'dashboard' },
+  { label: 'Live Orders', path: '/live-orders', icon: 'bolt' },
   { label: 'Orders', path: '/orders', icon: 'receipt_long' },
   { label: 'Menu & Categories', path: '/menu', icon: 'restaurant_menu' },
-  { label: 'Profile & Settings', path: '/profile', icon: 'store' },
   { label: 'Operating Hours', path: '/hours', icon: 'schedule' },
   { label: 'Sales & Settlements', path: '/finance', icon: 'account_balance_wallet' },
   { label: 'Notifications', path: '/notifications', icon: 'notifications' },
   { label: 'Support', path: '/support', icon: 'help' },
+  { label: 'Profile & Settings', path: '/profile', icon: 'store' },
 ];
 
 export const PartnerShell: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
@@ -41,9 +42,9 @@ export const PartnerShell: React.FC<{ title: string; children: React.ReactNode }
 
   const NAV_ITEMS = commissionEnabled
     ? [
-        ...BASE_NAV_ITEMS.slice(0, 6),
+        ...BASE_NAV_ITEMS.slice(0, 5),
         { label: 'Commission & Payouts', path: '/commission', icon: 'percent' },
-        ...BASE_NAV_ITEMS.slice(6),
+        ...BASE_NAV_ITEMS.slice(5),
       ]
     : BASE_NAV_ITEMS;
 
@@ -98,26 +99,6 @@ export const PartnerShell: React.FC<{ title: string; children: React.ReactNode }
               );
             })}
           </nav>
-
-          {/* Sidebar Kitchen Tips Card */}
-          <div className="mt-auto mx-3 mb-3 rounded-2xl bg-gradient-to-br from-orange-tint to-[#FFF7F0] border border-brand-orange/15 p-4 text-center flex flex-col items-center gap-2">
-            <div className="w-10 h-10 rounded-full bg-brand-white shadow-sm flex items-center justify-center text-brand-orange">
-              <span className="material-symbols-outlined text-[22px]">skillet</span>
-            </div>
-            <p className="font-headline text-[13px] leading-snug font-semibold text-brand-dark">
-              Keep your kitchen running smoothly!
-            </p>
-            <p className="font-body text-[11px] leading-snug text-muted-text">
-              Manage orders efficiently and grow your business.
-            </p>
-            <Link
-              to="/hours"
-              className="mt-1 inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-[11px] font-semibold transition-colors"
-            >
-              <span>Manage Hours</span>
-              <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-            </Link>
-          </div>
         </div>
 
         <div className="p-3 border-t border-brand-light/70">
@@ -147,7 +128,7 @@ export const PartnerShell: React.FC<{ title: string; children: React.ReactNode }
             </button>
             <div>
               <h1 className="font-display text-[20px] leading-tight font-bold text-brand-dark tracking-tight">{title}</h1>
-              {location.pathname === '/' && (
+              {(location.pathname === '/' || location.pathname === '/live-orders') && (
                 <p className="hidden sm:block font-body text-[12px] text-muted-text leading-tight">
                   Manage your incoming orders in real-time
                 </p>

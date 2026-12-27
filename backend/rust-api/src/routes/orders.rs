@@ -22,6 +22,48 @@ pub struct CartCalculateReq {
     pub restaurant_id: String,
     pub items: Vec<CartItemReq>,
     pub coupon_code: Option<String>,
+    pub delivery_address_id: Option<String>,
+}
+
+fn haversine_road_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6371.0_f64;
+    let d_lat = (lat2 - lat1).to_radians();
+    let d_lon = (lon2 - lon1).to_radians();
+    let a = (d_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (d_lon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    (r * c) * 1.25
+}
+
+fn resolve_delivery_fee_minor(
+    settings: &PlatformSettings,
+    rest_row: &HashMap<String, serde_json::Value>,
+    addr_row: Option<&HashMap<String, serde_json::Value>>,
+) -> (i64, Option<f64>) {
+    if settings.delivery_fee_per_km_minor > 0 {
+        let r_lat = rest_row.get("latitude").and_then(|v| v.as_f64());
+        let r_lng = rest_row.get("longitude").and_then(|v| v.as_f64());
+        let a_lat = addr_row.and_then(|a| a.get("latitude")).and_then(|v| v.as_f64());
+        let a_lng = addr_row.and_then(|a| a.get("longitude")).and_then(|v| v.as_f64());
+        if let (Some(rlat), Some(rlng), Some(alat), Some(alng)) = (r_lat, r_lng, a_lat, a_lng) {
+            if (rlat != 0.0 || rlng != 0.0) && (alat != 0.0 || alng != 0.0) {
+                let km = haversine_road_km(rlat, rlng, alat, alng);
+                let billed_km = km.max(1.0);
+                let fee = (billed_km * settings.delivery_fee_per_km_minor as f64).round() as i64;
+                return (fee, Some((km * 10.0).round() / 10.0));
+            }
+        }
+        return (settings.delivery_fee_per_km_minor, None);
+    }
+    (settings.default_delivery_fee_minor, None)
+}
+
+fn resolve_platform_fee_minor(settings: &PlatformSettings, subtotal_minor: i64) -> i64 {
+    if settings.platform_fee_bps > 0 {
+        (subtotal_minor * settings.platform_fee_bps + 5000) / 10000
+    } else {
+        settings.platform_fee_minor
+    }
 }
 
 #[derive(Deserialize)]
@@ -160,12 +202,23 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
     let db = get_d1(env)?;
 
     let rest = db
-        .prepare("SELECT id, packaging_fee_minor, is_open, status FROM restaurants WHERE id = ?1 LIMIT 1")
+        .prepare("SELECT id, packaging_fee_minor, is_open, status, latitude, longitude FROM restaurants WHERE id = ?1 LIMIT 1")
         .bind(&[body.restaurant_id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
     let Some(rest_row) = rest else {
         return json_err(404, "RESTAURANT_NOT_FOUND", "Restaurant not found");
+    };
+
+    let addr_row = if let Some(addr_id) = body.delivery_address_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        db.prepare("SELECT latitude, longitude FROM user_addresses WHERE id = ?1 LIMIT 1")
+            .bind(&[addr_id.into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
     };
 
     let priced = match price_cart_items(&db, &body.restaurant_id, &body.items).await {
@@ -176,12 +229,15 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
     let settings = load_platform_settings(&db).await;
     let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
+    let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
+    let (delivery_fee_minor, distance_km) = resolve_delivery_fee_minor(&settings, &rest_row, addr_row.as_ref());
+    let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
 
     let totals = calculate_order_totals(
         &priced,
         pkg_fee,
-        settings.default_delivery_fee_minor,
-        settings.platform_fee_minor,
+        delivery_fee_minor,
+        platform_fee_minor,
         settings.tax_bps,
         coupon.as_ref(),
     );
@@ -197,6 +253,7 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
             "tax_minor": totals.tax_minor,
             "discount_minor": totals.discount_minor,
             "total_minor": totals.total_minor,
+            "distance_km": distance_km,
             "applied_coupon": coupon.filter(|_| totals.discount_minor > 0).map(|c| c.code),
             "currency": settings.currency
         }),
@@ -238,7 +295,7 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     }
 
     let rest = db
-        .prepare("SELECT id, name, packaging_fee_minor, min_order_minor, is_open, is_delivery_enabled, status FROM restaurants WHERE id = ?1 LIMIT 1")
+        .prepare("SELECT id, name, packaging_fee_minor, min_order_minor, is_open, is_delivery_enabled, status, latitude, longitude FROM restaurants WHERE id = ?1 LIMIT 1")
         .bind(&[body.restaurant_id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -250,7 +307,7 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     }
 
     let addr = db
-        .prepare("SELECT line1, line2, city, state, postal_code, delivery_instructions FROM user_addresses WHERE id = ?1 AND user_id = ?2 LIMIT 1")
+        .prepare("SELECT line1, line2, city, state, postal_code, delivery_instructions, latitude, longitude FROM user_addresses WHERE id = ?1 AND user_id = ?2 LIMIT 1")
         .bind(&[body.delivery_address_id.clone().into(), user.id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -273,11 +330,14 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     let settings = load_platform_settings(&db).await;
     let coupon = load_coupon(&db, body.coupon_code.as_deref()).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
+    let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
+    let (delivery_fee_minor, _) = resolve_delivery_fee_minor(&settings, &rest_row, Some(&addr_row));
+    let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
     let totals = calculate_order_totals(
         &priced,
         pkg_fee,
-        settings.default_delivery_fee_minor,
-        settings.platform_fee_minor,
+        delivery_fee_minor,
+        platform_fee_minor,
         settings.tax_bps,
         coupon.as_ref(),
     );

@@ -126,6 +126,10 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::riders::accept_delivery(req, &ctx.env, id).await
         })
+        .post_async("/api/v1/riders/deliveries/:id/reject", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::riders::reject_delivery(req, &ctx.env, id).await
+        })
         .post_async("/api/v1/riders/deliveries/:id/status", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::riders::update_delivery_status(req, &ctx.env, id).await

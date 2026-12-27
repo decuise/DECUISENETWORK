@@ -27,11 +27,67 @@ const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; 
 
 type SortKey = 'default' | 'rating' | 'eta';
 
+const RestaurantFoodCarousel: React.FC<{
+  images: string[];
+  fallbackCover?: string | null;
+  alt: string;
+}> = ({ images, fallbackCover, alt }) => {
+  const slides = images.length > 0 ? images.slice(0, 7) : fallbackCover ? [fallbackCover] : [];
+  const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    setIdx(0);
+    if (slides.length <= 1) return;
+    const t = setInterval(() => {
+      setIdx((prev) => (prev + 1) % slides.length);
+    }, 3000);
+    return () => clearInterval(t);
+  }, [slides.length]);
+
+  if (slides.length === 0) {
+    return (
+      <div className="w-full h-full bg-brand-dark flex items-center justify-center">
+        <span className="material-symbols-outlined text-[48px] text-brand-yellow/80" aria-hidden="true">
+          restaurant
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full overflow-hidden">
+      {slides.map((src, i) => (
+        <img
+          key={`${i}-${src.slice(0, 24)}`}
+          src={src}
+          alt={alt}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 group-hover:scale-105 ${
+            i === idx ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        />
+      ))}
+      {slides.length > 1 && (
+        <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1">
+          {slides.map((_, i) => (
+            <span
+              key={i}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                i === idx ? 'w-4 bg-white' : 'w-1.5 bg-white/55'
+              }`}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const HomeDiscoveryPage: React.FC = () => {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [menuSearchMap, setMenuSearchMap] = useState<Record<string, string>>({});
+  const [menuImagesMap, setMenuImagesMap] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState(params.get('q') || '');
   const [cuisine, setCuisine] = useState('');
@@ -65,23 +121,34 @@ export const HomeDiscoveryPage: React.FC = () => {
         const entries = await Promise.allSettled(
           list.map(async (r) => {
             const mRes = await apiClient.get<{ categories: FoodCategory[]; items: MenuItem[] }>(`/api/v1/restaurants/${r.id}/menu`);
+            const availableItems = (mRes.data?.items ?? []).filter((it) => it.is_available !== false);
             const catNames = (mRes.data?.categories ?? []).map((c) => c.name).join(' ');
-            const itemNames = (mRes.data?.items ?? [])
-              .filter((it) => it.is_available !== false)
+            const itemNames = availableItems
               .map((it) => `${it.name} ${it.description || ''}`)
               .join(' ');
-            return [r.id, `${catNames} ${itemNames}`] as const;
+            const foodImages = Array.from(
+              new Set(
+                availableItems
+                  .map((it) => (it.image_url || '').trim())
+                  .filter(Boolean)
+              )
+            ).slice(0, 7);
+            return [r.id, `${catNames} ${itemNames}`, foodImages] as const;
           })
         );
         const nextMap: Record<string, string> = {};
+        const nextImages: Record<string, string[]> = {};
         for (const entry of entries) {
           if (entry.status === 'fulfilled') {
             nextMap[entry.value[0]] = entry.value[1];
+            nextImages[entry.value[0]] = entry.value[2];
           }
         }
         setMenuSearchMap(nextMap);
+        setMenuImagesMap(nextImages);
       } else {
         setMenuSearchMap({});
+        setMenuImagesMap({});
       }
     } finally {
       setLoading(false);
@@ -382,20 +449,14 @@ export const HomeDiscoveryPage: React.FC = () => {
                   onClick={() => navigate(`/restaurants/${r.id}`)}
                   className="cursor-pointer group bg-surface border border-brand-light rounded-2xl overflow-hidden hover:shadow-md hover:border-brand-dark transition-all duration-150 flex flex-col"
                 >
-                  {/* 16:10 Cover Image + Bottom Scrim & Offer/Status Badge */}
+                  {/* 16:10 Food Item Image Carousel (up to 7 photos) + Bottom Scrim & Offer/Status Badge */}
                   <div className={`relative aspect-[16/10] bg-surface-subtle overflow-hidden ${!r.is_open ? 'grayscale opacity-75' : ''}`}>
-                    {cover ? (
-                      <img
-                        src={cover}
-                        alt={r.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-brand-dark flex items-center justify-center">
-                        <span className="material-symbols-outlined text-[48px] text-brand-yellow/80" aria-hidden="true">restaurant</span>
-                      </div>
-                    )}
-                    <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 to-transparent" />
+                    <RestaurantFoodCarousel
+                      images={menuImagesMap[r.id] ?? []}
+                      fallbackCover={cover}
+                      alt={r.name}
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 to-transparent" />
                     <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
                       <span className="px-2.5 py-0.5 rounded-full bg-brand-yellow text-brand-dark font-label text-label-sm">
                         {r.min_order_minor > 0 ? `Min ${formatMoney(r.min_order_minor)}` : 'No Min Order'}

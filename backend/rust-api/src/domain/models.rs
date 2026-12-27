@@ -223,8 +223,12 @@ pub struct PlatformSettings {
     pub default_commission_bps: i64,
     #[serde(default = "default_delivery_fee_minor")]
     pub default_delivery_fee_minor: i64,
+    #[serde(default)]
+    pub delivery_fee_per_km_minor: i64,
     #[serde(default = "default_platform_fee_minor")]
     pub platform_fee_minor: i64,
+    #[serde(default)]
+    pub platform_fee_bps: i64,
     #[serde(default = "default_tax_bps")]
     pub tax_bps: i64,
     #[serde(default = "default_min_order_minor")]
@@ -285,7 +289,9 @@ impl Default for PlatformSettings {
             currency: "INR".to_string(),
             default_commission_bps: 1500,
             default_delivery_fee_minor: 299,
+            delivery_fee_per_km_minor: 0,
             platform_fee_minor: 99,
+            platform_fee_bps: 0,
             tax_bps: 825,
             min_order_minor: 1000,
             assignment_timeout_seconds: 90,

@@ -130,28 +130,6 @@ export const ProfilePage: React.FC = () => {
         </section>
 
         <div className="px-gutter-md md:px-6 -mt-6 relative z-10 flex flex-col gap-4">
-          {/* decuIse One Banner Card */}
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="w-full text-left bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3 hover:border-brand-orange/40 transition-colors"
-          >
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <span className="font-display text-[18px] font-bold text-brand-orange tracking-tight">
-                  decuIse <span className="text-brand-purple">One</span>
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-brand-yellow text-brand-dark font-label text-[10px] font-bold uppercase tracking-wide">
-                  Coming Soon
-                </span>
-              </div>
-              <p className="font-body text-body-sm text-muted-text">
-                Unlimited free deliveries, extra discounts &amp; more!
-              </p>
-            </div>
-            <span className="material-symbols-outlined text-[20px] text-muted-text shrink-0">chevron_right</span>
-          </button>
-
           {/* 4 Quick Action Tiles */}
           <section className="grid grid-cols-4 gap-2">
             {quickActions.map((item) => (
@@ -434,6 +412,8 @@ export const AddressesPage: React.FC = () => {
   const [approxNotice, setApproxNotice] = useState(Boolean(detected?.isApproximate));
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState('');
   const [suggestions, setSuggestions] = useState<DetectedLocation[]>([]);
 
   const load = async () => {
@@ -477,119 +457,333 @@ export const AddressesPage: React.FC = () => {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/api/v1/customers/addresses', {
-      label,
-      line1,
-      city,
-      state,
-      postal_code: postalCode,
-      latitude,
-      longitude,
-      is_default: isDefault,
-    });
-    setLine1('');
-    await load();
+    setSaving(true);
+    setSaveMsg('');
+    try {
+      await apiClient.post('/api/v1/customers/addresses', {
+        label: label.trim() || 'Home',
+        line1: line1.trim(),
+        city: city.trim(),
+        state: state.trim(),
+        postal_code: postalCode.trim(),
+        latitude,
+        longitude,
+        is_default: isDefault,
+      });
+      setLine1('');
+      setSaveMsg('Address saved successfully!');
+      setTimeout(() => setSaveMsg(''), 3000);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const getLabelIcon = (lbl: string) => {
+    const low = lbl.toLowerCase();
+    if (low.includes('home')) return 'home';
+    if (low.includes('work') || low.includes('office')) return 'work';
+    return 'location_on';
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
-      <h1 className="font-display text-headline-lg text-brand-dark mb-6">Saved Addresses</h1>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-          <h2 className="font-headline text-headline-sm text-brand-dark">Your Addresses</h2>
-          {addresses.length === 0 ? (
-            <p className="font-body text-body-md text-muted-text">No saved addresses yet.</p>
-          ) : (
-            addresses.map((a) => (
-              <div key={a.id} className="flex items-center justify-between py-3 border-b border-brand-light">
-                <div>
-                  <div className="font-label text-label-lg text-brand-dark">{a.label} {a.is_default ? '• Default' : ''}</div>
-                  <div className="font-body text-body-sm text-muted-text">{a.line1}, {a.city}, {a.state} {a.postal_code}</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void apiClient.delete(`/api/v1/customers/addresses/${a.id}`).then(load)}
-                  className="font-label text-label-sm text-error hover:underline"
-                >
-                  Delete
-                </button>
-              </div>
-            ))
-          )}
+    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg pb-10">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6">
+        <div>
+          <h1 className="font-display text-headline-lg text-brand-dark tracking-tight">Saved Addresses</h1>
+          <p className="font-body text-body-sm text-muted-text mt-0.5">
+            Manage your delivery spots for faster checkout and accurate live tracking.
+          </p>
         </div>
+        <span className="w-fit px-3 py-1 rounded-full bg-orange-tint text-brand-orange font-label text-label-sm font-semibold tabular-nums">
+          {addresses.length} {addresses.length === 1 ? 'saved' : 'saved'}
+        </span>
+      </div>
 
-        <form onSubmit={handleAdd} className="bg-surface-subtle border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-headline text-headline-sm text-brand-dark">Add New Address</h2>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Saved Address Cards */}
+        <section className="lg:col-span-5 flex flex-col gap-3">
+          <h2 className="font-headline text-title-md text-brand-dark px-0.5">Your Addresses</h2>
+
+          {addresses.length === 0 ? (
+            <div className="bg-surface-subtle border border-dashed border-brand-light rounded-2xl p-8 text-center flex flex-col items-center gap-2">
+              <span className="w-12 h-12 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center mb-1">
+                <span className="material-symbols-outlined text-[24px]">location_off</span>
+              </span>
+              <p className="font-headline text-title-sm text-brand-dark">No saved addresses yet</p>
+              <p className="font-body text-body-sm text-muted-text">
+                Use the form to save your first delivery address.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {addresses.map((a) => {
+                const hasGps =
+                  typeof a.latitude === 'number' &&
+                  typeof a.longitude === 'number' &&
+                  (a.latitude !== 0 || a.longitude !== 0);
+                return (
+                  <article
+                    key={a.id}
+                    className={`bg-surface rounded-2xl p-4 border transition-all flex items-start gap-3.5 ${
+                      a.is_default
+                        ? 'border-brand-orange/40 ring-1 ring-brand-orange/15 shadow-sm'
+                        : 'border-brand-light hover:border-brand-dark/30'
+                    }`}
+                  >
+                    <span
+                      className={`w-11 h-11 rounded-xl inline-flex items-center justify-center shrink-0 ${
+                        a.is_default
+                          ? 'bg-orange-tint text-brand-orange'
+                          : 'bg-surface-subtle text-brand-dark'
+                      }`}
+                    >
+                      <span
+                        className="material-symbols-outlined text-[22px]"
+                        style={{ fontVariationSettings: a.is_default ? "'FILL' 1" : "'FILL' 0" }}
+                      >
+                        {getLabelIcon(a.label)}
+                      </span>
+                    </span>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-headline text-title-sm text-brand-dark font-bold">
+                          {a.label}
+                        </span>
+                        {a.is_default && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-bold uppercase tracking-wide">
+                            Default
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-body text-body-sm text-muted-text leading-snug mt-1">
+                        {a.line1}
+                        <br />
+                        {a.city}, {a.state} {a.postal_code}
+                      </p>
+                      {hasGps && (
+                        <span className="inline-flex items-center gap-1 mt-2 px-2 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-[10px] text-muted-text">
+                          <span className="material-symbols-outlined text-[12px] text-brand-orange">my_location</span>
+                          GPS pin saved
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void apiClient.delete(`/api/v1/customers/addresses/${a.id}`).then(load)}
+                      title="Delete address"
+                      aria-label={`Delete ${a.label}`}
+                      className="w-9 h-9 rounded-full bg-surface-subtle hover:bg-error/10 text-muted-text hover:text-error inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">delete</span>
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Right: Add New Address Form Card */}
+        <form
+          onSubmit={handleAdd}
+          className="lg:col-span-7 bg-surface border border-brand-light rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col gap-5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-brand-light">
+            <div>
+              <h2 className="font-headline text-title-md text-brand-dark">Add New Address</h2>
+              <p className="font-body text-[12px] text-muted-text mt-0.5">
+                Search your area or use GPS for accurate delivery fees &amp; tracking.
+              </p>
+            </div>
             <button
               type="button"
               disabled={detecting}
               onClick={() => void handleDetectLocation()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark disabled:opacity-50"
+              className="w-fit inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-orange-tint border border-brand-orange/25 font-label text-label-sm font-semibold text-brand-orange hover:bg-brand-orange hover:text-white transition-colors disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-[16px] text-brand-orange">my_location</span>
+              <span className="material-symbols-outlined text-[17px]">my_location</span>
               <span>{detecting ? 'Locating...' : 'Use Current Location'}</span>
             </button>
           </div>
-          {locationError && <p className="font-body text-body-sm text-error">{locationError}</p>}
-          {approxNotice && !locationError && (
-            <p className="font-body text-body-xs text-muted-text bg-surface border border-brand-light rounded-DEFAULT px-3 py-2">
-              Approximate location from your internet provider. Enable Windows/browser Location Services for exact GPS/Wi-Fi, or search your address below.
-            </p>
+
+          {locationError && (
+            <div className="p-3 rounded-xl bg-error/10 border border-error/20 font-body text-body-sm text-error">
+              {locationError}
+            </div>
           )}
+          {approxNotice && !locationError && (
+            <div className="p-3 rounded-xl bg-surface-subtle border border-brand-light font-body text-[12px] text-muted-text flex items-start gap-2">
+              <span className="material-symbols-outlined text-[16px] text-brand-orange mt-0.5 shrink-0">info</span>
+              <span>
+                Approximate location detected from your network. Enable GPS or search your street below for exact pin accuracy.
+              </span>
+            </div>
+          )}
+
+          {/* Address Search */}
           <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-sm text-brand-dark">Search Location</label>
             <div className="flex gap-2">
-              <input
-                type="text"
-                placeholder="Search street, area, or landmark..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSearchAddress();
-                  }
-                }}
-                className="flex-1 rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2 text-body-md"
-              />
+              <div className="flex-1 flex items-center gap-2 rounded-xl bg-surface-subtle border border-brand-light focus-within:border-brand-orange px-3.5 py-2.5 transition-colors">
+                <span className="material-symbols-outlined text-[18px] text-muted-text shrink-0">search</span>
+                <input
+                  type="text"
+                  placeholder="Search street, area, or landmark..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSearchAddress();
+                    }
+                  }}
+                  className="w-full bg-transparent border-0 p-0 text-body-sm text-brand-dark placeholder:text-muted-text focus:ring-0 focus:outline-none"
+                />
+              </div>
               <button
                 type="button"
                 disabled={searching || searchQuery.trim().length < 3}
                 onClick={() => void handleSearchAddress()}
-                className="px-3.5 py-2 rounded-DEFAULT bg-surface border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark disabled:opacity-50"
+                className="px-4 py-2.5 rounded-xl bg-brand-dark text-white font-label text-label-sm font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
               >
                 {searching ? '...' : 'Find'}
               </button>
             </div>
             {suggestions.length > 0 && (
-              <div className="bg-surface border border-brand-light rounded-DEFAULT divide-y divide-brand-light max-h-48 overflow-y-auto">
+              <div className="bg-surface border border-brand-light rounded-xl divide-y divide-brand-light max-h-48 overflow-y-auto shadow-md">
                 {suggestions.map((s, idx) => (
                   <button
                     key={`${s.latitude}-${s.longitude}-${idx}`}
                     type="button"
                     onClick={() => handleSelectSuggestion(s)}
-                    className="w-full text-left px-3 py-2 text-body-sm text-brand-dark hover:bg-surface-subtle transition-colors"
+                    className="w-full text-left px-3.5 py-2.5 text-body-sm text-brand-dark hover:bg-surface-subtle flex items-center gap-2 transition-colors"
                   >
-                    {s.label}
+                    <span className="material-symbols-outlined text-[16px] text-brand-orange shrink-0">location_on</span>
+                    <span className="truncate">{s.label}</span>
                   </button>
                 ))}
               </div>
             )}
           </div>
-          <input placeholder="Label (Home, Work)" value={label} onChange={(e) => setLabel(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2 text-body-md" />
-          <input placeholder="Street Address" value={line1} onChange={(e) => setLine1(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2 text-body-md" />
-          <div className="grid grid-cols-3 gap-2">
-            <input placeholder="City" value={city} onChange={(e) => setCity(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md" />
-            <input placeholder="State" value={state} onChange={(e) => setState(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md" />
-            <input placeholder="ZIP" value={postalCode} onChange={(e) => setPostalCode(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md" />
+
+          {/* Quick Save-As Label Chips */}
+          <div className="flex flex-col gap-2">
+            <label className="font-label text-label-sm text-brand-dark">Save As</label>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { name: 'Home', icon: 'home' },
+                { name: 'Work', icon: 'work' },
+                { name: 'Other', icon: 'location_on' },
+              ].map((opt) => {
+                const active = label.toLowerCase() === opt.name.toLowerCase();
+                return (
+                  <button
+                    key={opt.name}
+                    type="button"
+                    onClick={() => setLabel(opt.name)}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full border font-label text-label-sm font-semibold transition-all ${
+                      active
+                        ? 'bg-brand-orange text-white border-brand-orange shadow-sm'
+                        : 'bg-surface-subtle border-brand-light text-brand-dark hover:border-brand-orange/50'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[16px]">{opt.icon}</span>
+                    {opt.name}
+                  </button>
+                );
+              })}
+            </div>
+            {!['home', 'work'].includes(label.toLowerCase()) && (
+              <input
+                placeholder="Custom label (e.g., Hostel, Mom's House)"
+                value={label === 'Other' ? '' : label}
+                onChange={(e) => setLabel(e.target.value)}
+                required
+                className="mt-1 rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-sm text-brand-dark focus:ring-0"
+              />
+            )}
           </div>
-          <label className="flex items-center gap-2 font-body text-body-sm">
-            <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
-            Set as default delivery address
-          </label>
-          <button type="submit" className="self-start px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">
-            Save Address
-          </button>
+
+          {/* Street Address */}
+          <div className="flex flex-col gap-1.5">
+            <label className="font-label text-label-sm text-brand-dark">Street / Area / Landmark</label>
+            <input
+              placeholder="House no., street, area..."
+              value={line1}
+              onChange={(e) => setLine1(e.target.value)}
+              required
+              className="rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-md text-brand-dark focus:ring-0"
+            />
+          </div>
+
+          {/* City / State / Pincode */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="flex flex-col gap-1.5">
+              <label className="font-label text-label-sm text-brand-dark">City</label>
+              <input
+                placeholder="City"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                required
+                className="rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-md text-brand-dark focus:ring-0"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="font-label text-label-sm text-brand-dark">State</label>
+              <input
+                placeholder="State"
+                value={state}
+                onChange={(e) => setState(e.target.value)}
+                required
+                className="rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-md text-brand-dark focus:ring-0"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="font-label text-label-sm text-brand-dark">Pincode</label>
+              <input
+                placeholder="Pincode"
+                value={postalCode}
+                onChange={(e) => setPostalCode(e.target.value)}
+                required
+                className="rounded-xl bg-surface-subtle border border-brand-light focus:border-brand-orange px-3.5 py-2.5 text-body-md text-brand-dark focus:ring-0 tabular-nums"
+              />
+            </div>
+          </div>
+
+          {/* Default Checkbox + Save Row */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-brand-light">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isDefault}
+                onChange={(e) => setIsDefault(e.target.checked)}
+                className="w-4 h-4 rounded accent-brand-orange"
+              />
+              <span className="font-body text-body-sm text-brand-dark">
+                Set as default delivery address
+              </span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-md font-semibold shadow-sm transition-colors disabled:opacity-60"
+            >
+              <span className="material-symbols-outlined text-[18px]">check</span>
+              {saving ? 'Saving...' : 'Save Address'}
+            </button>
+          </div>
+
+          {saveMsg && (
+            <p className="font-label text-label-sm text-emerald-700 flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[16px]">check_circle</span>
+              {saveMsg}
+            </p>
+          )}
         </form>
       </div>
     </div>

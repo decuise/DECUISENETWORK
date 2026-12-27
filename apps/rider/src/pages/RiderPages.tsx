@@ -1,21 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Order, Rider, RiderEarning, RiderPayout } from '@decuise/shared-types';
 import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
 import { RiderShell } from '../components/RiderShell';
+import { RiderRouteMap } from '../components/RiderRouteMap';
+import { AvailableOrder, AvailableOrderCard } from '../components/AvailableOrderCard';
+import { useOrderAlertSound } from '../lib/useOrderAlertSound';
 
 interface RiderDashboardData {
   rider: Rider & { payout_account_summary?: string | null };
-  available_orders: Array<{
-    id: string;
-    order_number: string;
-    delivery_fee_minor: number;
-    delivery_address_snapshot: string;
-    restaurant_name: string;
-    restaurant_address: string;
-  }>;
+  available_orders: AvailableOrder[];
   active_orders: Order[];
   earnings: RiderEarning[];
   payouts: RiderPayout[];
@@ -121,6 +117,21 @@ export const RiderDashboardPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [paymentConfirmedMap, setPaymentConfirmedMap] = useState<Record<string, boolean>>({});
+  const [riderCoords, setRiderCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'sharing' | 'denied' | 'error'>('idle');
+  const [lastPingAt, setLastPingAt] = useState<string | null>(null);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const lastSentRef = useRef<number>(0);
+
+  // Grab rider's current GPS once on load so pickup distances show immediately on incoming requests
+  useEffect(() => {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setRiderCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 }
+    );
+  }, []);
 
   const load = async () => {
     try {
@@ -131,11 +142,82 @@ export const RiderDashboardPage: React.FC = () => {
     }
   };
 
+  const hasIncomingOrders = Boolean(
+    data?.available_orders?.some((o) => !dismissedIds.includes(o.id))
+  );
+  const { blocked: soundBlocked, enableSound } = useOrderAlertSound(hasIncomingOrders);
+
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 8000);
+    const t = setInterval(() => void load(), 3000);
     return () => clearInterval(t);
   }, []);
+
+  const activeOrderIdsKey = (data?.active_orders ?? [])
+    .filter((o) => o.status === 'RIDER_ASSIGNED' || o.status === 'PICKED_UP' || o.status === 'OUT_FOR_DELIVERY')
+    .map((o) => o.id)
+    .join(',');
+
+  const sendLocationPing = async (lat: number, lng: number, force = false) => {
+    const activeIds = activeOrderIdsKey ? activeOrderIdsKey.split(',') : [];
+    if (activeIds.length === 0) return;
+    const now = Date.now();
+    if (!force && now - lastSentRef.current < 5000) return;
+    lastSentRef.current = now;
+    setRiderCoords({ lat, lng });
+    try {
+      await Promise.all(
+        activeIds.map((orderId) =>
+          apiClient.post('/api/v1/riders/location', {
+            order_id: orderId,
+            latitude: lat,
+            longitude: lng,
+          })
+        )
+      );
+      setGpsStatus('sharing');
+      setLastPingAt(new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
+    } catch {
+      setGpsStatus('error');
+    }
+  };
+
+  // Automatically watch and broadcast live GPS whenever an active delivery exists
+  useEffect(() => {
+    if (!activeOrderIdsKey) {
+      setGpsStatus('idle');
+      return;
+    }
+    if (!navigator.geolocation) {
+      setGpsStatus('error');
+      return;
+    }
+    setGpsStatus('sharing');
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        void sendLocationPing(pos.coords.latitude, pos.coords.longitude);
+      },
+      (err) => {
+        setGpsStatus(err.code === err.PERMISSION_DENIED ? 'denied' : 'error');
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [activeOrderIdsKey]);
+
+  const pingNow = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus('error');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => void sendLocationPing(pos.coords.latitude, pos.coords.longitude, true),
+      (err) => setGpsStatus(err.code === err.PERMISSION_DENIED ? 'denied' : 'error'),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   if (loading) return <RiderShell><div className="p-8 text-center text-muted-text">Loading rider feed...</div></RiderShell>;
   if (!data) return <RiderShell><div className="p-8 text-center text-muted-text">Unable to load rider dashboard.</div></RiderShell>;
@@ -153,6 +235,20 @@ export const RiderDashboardPage: React.FC = () => {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to claim delivery');
+      await load();
+    }
+  };
+
+  const rejectOrder = async (orderId: string) => {
+    setError('');
+    setDismissedIds((prev) => (prev.includes(orderId) ? prev : [...prev, orderId]));
+    try {
+      await apiClient.post(`/api/v1/riders/deliveries/${orderId}/reject`);
+    } catch {
+      // ignore if already expired/rotated
+    } finally {
+      await load();
+      setDismissedIds((prev) => prev.filter((id) => id !== orderId));
     }
   };
 
@@ -185,21 +281,73 @@ export const RiderDashboardPage: React.FC = () => {
         </div>
       </section>
 
+      {hasIncomingOrders && soundBlocked && (
+        <button
+          type="button"
+          onClick={enableSound}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-brand-orange text-white font-label text-label-sm font-semibold shadow-sm animate-pulse"
+        >
+          <span className="material-symbols-outlined text-[18px]">volume_up</span>
+          New delivery request — Tap to play alert sound
+        </button>
+      )}
+
       {error && <p className="font-body text-body-sm text-error">{error}</p>}
 
       {/* Active Delivery */}
       {data.active_orders.map((o) => (
         <section key={o.id} className="bg-orange-tint border border-brand-orange rounded-xl p-gutter-md flex flex-col gap-gutter-sm">
-          <div className="flex items-center justify-between">
-            <span className="px-2.5 py-0.5 rounded-full bg-brand-purple text-brand-white font-label text-label-sm">
-              {o.status.replace(/_/g, ' ')}
-            </span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full bg-brand-purple text-brand-white font-label text-label-sm">
+                {o.status.replace(/_/g, ' ')}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-label text-[10px] font-semibold ${
+                  gpsStatus === 'sharing'
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : gpsStatus === 'denied'
+                      ? 'bg-red-50 text-red-700 border border-red-200'
+                      : 'bg-surface text-muted-text border border-brand-light'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    gpsStatus === 'sharing' ? 'bg-emerald-500 animate-pulse' : gpsStatus === 'denied' ? 'bg-red-500' : 'bg-muted-text'
+                  }`}
+                />
+                {gpsStatus === 'sharing'
+                  ? lastPingAt
+                    ? `Live GPS · ${lastPingAt}`
+                    : 'Live GPS'
+                  : gpsStatus === 'denied'
+                    ? 'Location blocked'
+                    : 'GPS waiting'}
+              </span>
+            </div>
             <span className="font-mono text-mono-sm text-brand-dark">{o.order_number}</span>
           </div>
           <div>
             <h2 className="font-title text-title-md text-brand-dark">{o.restaurant_name} → Customer</h2>
             <p className="font-body text-body-sm text-on-orange-tint mt-0.5">Dropoff: {o.delivery_address_snapshot}</p>
           </div>
+
+          <RiderRouteMap
+            riderLat={riderCoords?.lat}
+            riderLng={riderCoords?.lng}
+            restaurantName={o.restaurant_name || 'Restaurant'}
+            restaurantQuery={(o as Order & { restaurant_address?: string }).restaurant_address || o.restaurant_name}
+            dropoffAddress={o.delivery_address_snapshot}
+            status={o.status}
+          />
+
+          <button
+            type="button"
+            onClick={pingNow}
+            className="self-start px-3 py-1.5 rounded-full bg-surface border border-brand-light font-label text-[11px] font-semibold text-brand-dark hover:border-brand-orange"
+          >
+            Share Live Location Now
+          </button>
           {o.status === 'RIDER_ASSIGNED' && (
             <button type="button" onClick={() => void advanceStatus(o.id, 'PICKED_UP')} className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg">
               Confirm Pickup
@@ -248,41 +396,39 @@ export const RiderDashboardPage: React.FC = () => {
 
       {/* Available Requests */}
       <section className="flex flex-col gap-gutter-sm">
-        <div className="flex items-center justify-between">
-          <h2 className="font-headline text-headline-sm text-brand-dark">Available requests ({data.available_orders.length})</h2>
-          <span className="font-label text-label-sm text-muted-text">Auto-refreshing</span>
-        </div>
-
-        {data.available_orders.length === 0 ? (
-          <div className="bg-surface-subtle border border-brand-light rounded-xl p-8 text-center">
-            <p className="font-headline text-title-md text-brand-dark">No orders ready for pickup</p>
-            <p className="font-body text-body-sm text-muted-text mt-1">Stay online to receive incoming delivery offers.</p>
-          </div>
-        ) : (
-          data.available_orders.map((o) => (
-            <article key={o.id} className="bg-surface border border-brand-light rounded-xl p-gutter-md flex flex-col gap-gutter-sm">
+        {(() => {
+          const visibleRequests = data.available_orders.filter((o) => !dismissedIds.includes(o.id));
+          return (
+            <>
               <div className="flex items-center justify-between">
-                <span className="font-mono text-mono-sm text-muted-text">{o.order_number}</span>
-                <span className="px-2.5 py-0.5 rounded-full bg-brand-yellow text-brand-dark font-label text-label-sm tabular-nums">
-                  {formatMoney(o.delivery_fee_minor)}
-                </span>
+                <h2 className="font-headline text-headline-sm text-brand-dark">
+                  Available requests ({visibleRequests.length})
+                </h2>
+                <span className="font-label text-label-sm text-muted-text">Auto-refreshing</span>
               </div>
-              <div>
-                <h3 className="font-title text-title-md text-brand-dark">{o.restaurant_name}</h3>
-                <p className="font-body text-body-sm text-muted-text mt-0.5">
-                  Pickup: {o.restaurant_address} · Drop: {o.delivery_address_snapshot}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void acceptOrder(o.id)}
-                className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover"
-              >
-                Accept Delivery
-              </button>
-            </article>
-          ))
-        )}
+
+              {visibleRequests.length === 0 ? (
+                <div className="bg-surface-subtle border border-brand-light rounded-xl p-8 text-center">
+                  <p className="font-headline text-title-md text-brand-dark">No orders ready for pickup</p>
+                  <p className="font-body text-body-sm text-muted-text mt-1">
+                    Stay online to receive incoming delivery offers.
+                  </p>
+                </div>
+              ) : (
+                visibleRequests.map((o) => (
+                  <AvailableOrderCard
+                    key={o.assignment_id || o.id}
+                    order={o}
+                    riderCoords={riderCoords}
+                    onAccept={(orderId) => void acceptOrder(orderId)}
+                    onDismiss={(orderId) => void rejectOrder(orderId)}
+                    onExpire={() => void load()}
+                  />
+                ))
+              )}
+            </>
+          );
+        })()}
       </section>
     </RiderShell>
   );

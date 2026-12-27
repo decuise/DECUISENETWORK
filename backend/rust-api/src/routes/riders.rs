@@ -33,6 +33,156 @@ pub struct UpdateVehicleReq {
     pub payout_account_summary: Option<String>,
 }
 
+const OFFER_TTL_SECONDS: i64 = 15;
+
+/// Expires stale 15-second rider offers and sequentially assigns each unassigned
+/// PREPARING/READY_FOR_PICKUP order to exactly one ONLINE rider at a time.
+/// The partial unique index `idx_one_active_assignment_per_order` guarantees
+/// no two riders can ever hold an active OFFERED/ACCEPTED row for the same order.
+async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
+    let now = now_utc();
+
+    // 1. Expire any OFFERED rows whose 15s window has elapsed
+    let _ = db
+        .prepare(
+            "UPDATE rider_assignments
+             SET status = 'EXPIRED', responded_at = ?1
+             WHERE status = 'OFFERED' AND expires_at <= ?1",
+        )
+        .bind(&[now.clone().into()])?
+        .run()
+        .await;
+
+    // 2. Cancel stale OFFERED rows whose order is already assigned or no longer dispatchable
+    let _ = db
+        .prepare(
+            "UPDATE rider_assignments
+             SET status = 'CANCELLED', responded_at = ?1
+             WHERE status = 'OFFERED'
+               AND order_id IN (
+                 SELECT id FROM orders
+                 WHERE rider_id IS NOT NULL OR status NOT IN ('PREPARING', 'READY_FOR_PICKUP')
+               )",
+        )
+        .bind(&[now.clone().into()])?
+        .run()
+        .await;
+
+    // 3. Load eligible ONLINE riders in fair rotation order
+    let online_riders = db
+        .prepare(
+            "SELECT id FROM riders
+             WHERE availability = 'ONLINE'
+               AND status = 'ACTIVE'
+               AND approval_status = 'APPROVED'
+             ORDER BY total_deliveries ASC, updated_at ASC, id ASC",
+        )
+        .all()
+        .await?
+        .results::<HashMap<String, serde_json::Value>>()?;
+
+    if online_riders.is_empty() {
+        return Ok(());
+    }
+    let online_ids: Vec<String> = online_riders
+        .iter()
+        .map(|r| val_str(r.get("id")))
+        .filter(|id| !id.is_empty())
+        .collect();
+    if online_ids.is_empty() {
+        return Ok(());
+    }
+
+    // 4. Find unassigned dispatchable orders with NO active OFFERED or ACCEPTED row
+    let pending_orders = db
+        .prepare(
+            "SELECT o.id, o.delivery_fee_minor
+             FROM orders o
+             WHERE o.status IN ('PREPARING', 'READY_FOR_PICKUP')
+               AND o.rider_id IS NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM rider_assignments ra
+                 WHERE ra.order_id = o.id
+                   AND ra.status IN ('OFFERED', 'ACCEPTED')
+                   AND (ra.status = 'ACCEPTED' OR ra.expires_at > ?1)
+               )
+             ORDER BY o.created_at ASC
+             LIMIT 20",
+        )
+        .bind(&[now.clone().into()])?
+        .all()
+        .await?
+        .results::<HashMap<String, serde_json::Value>>()?;
+
+    let expires = (chrono::Utc::now() + chrono::Duration::seconds(OFFER_TTL_SECONDS))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    for ord in pending_orders {
+        let order_id = val_str(ord.get("id"));
+        if order_id.is_empty() {
+            continue;
+        }
+        let fee = val_i64(ord.get("delivery_fee_minor"));
+
+        // Find each rider's most recent attempt timestamp for this order
+        let history = db
+            .prepare(
+                "SELECT rider_id, MAX(offered_at) as last_offered_at
+                 FROM rider_assignments
+                 WHERE order_id = ?1
+                 GROUP BY rider_id",
+            )
+            .bind(&[order_id.clone().into()])?
+            .all()
+            .await?
+            .results::<HashMap<String, serde_json::Value>>()?;
+
+        let mut last_offered_map: HashMap<String, String> = HashMap::new();
+        for h in history {
+            let rid = val_str(h.get("rider_id"));
+            if !rid.is_empty() {
+                last_offered_map.insert(rid, val_str(h.get("last_offered_at")));
+            }
+        }
+
+        // Prefer the first ONLINE rider who hasn't been offered this order yet.
+        // If every ONLINE rider already saw/expired/rejected it, pick the one who saw it longest ago.
+        let target_rider = online_ids
+            .iter()
+            .find(|rid| !last_offered_map.contains_key(*rid))
+            .cloned()
+            .or_else(|| {
+                online_ids
+                    .iter()
+                    .min_by_key(|rid| last_offered_map.get(*rid).map(|s| s.as_str()).unwrap_or(""))
+                    .cloned()
+            });
+
+        if let Some(rider_id) = target_rider {
+            let assign_id = new_id("asg");
+            // Ignore conflict if another concurrent poll just created an OFFERED row
+            let _ = db
+                .prepare(
+                    "INSERT INTO rider_assignments (id, order_id, rider_id, status, delivery_fee_minor, offered_at, expires_at)
+                     VALUES (?1, ?2, ?3, 'OFFERED', ?4, ?5, ?6)",
+                )
+                .bind(&[
+                    assign_id.into(),
+                    order_id.into(),
+                    rider_id.into(),
+                    d1_int(fee).into(),
+                    now.clone().into(),
+                    expires.clone().into(),
+                ])?
+                .run()
+                .await;
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
     let user = match authenticate_request(&req, env).await {
         Ok(u) => u,
@@ -46,6 +196,8 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
     };
 
     let db = get_d1(env)?;
+    let _ = dispatch_pending_orders(&db).await;
+
     let rider = db
         .prepare("SELECT * FROM riders WHERE id = ?1 LIMIT 1")
         .bind(&[rider_id.clone().into()])?
@@ -53,18 +205,31 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
         .await?
         .ok_or_else(|| Error::RustError("Rider not found".into()))?;
 
-    let available_orders = db
-        .prepare(
-            "SELECT o.id, o.order_number, o.delivery_fee_minor, o.delivery_address_snapshot, o.created_at,
-                    r.name as restaurant_name, r.address_line1 as restaurant_address
-             FROM orders o
+    let now = now_utc();
+    // Only return orders exclusively OFFERED to this rider within their active 15s window
+    let available_orders = if val_str(rider.get("availability")) == "ONLINE" {
+        db.prepare(
+            "SELECT o.id, o.order_number, o.status, o.delivery_fee_minor, o.delivery_address_snapshot, o.created_at,
+                    r.name as restaurant_name, r.address_line1 as restaurant_address,
+                    r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
+                    ra.id as assignment_id, ra.offered_at as offer_offered_at, ra.expires_at as offer_expires_at
+             FROM rider_assignments ra
+             JOIN orders o ON ra.order_id = o.id
              JOIN restaurants r ON o.restaurant_id = r.id
-             WHERE o.status = 'READY_FOR_PICKUP' AND o.rider_id IS NULL
-             ORDER BY o.created_at ASC LIMIT 20"
+             WHERE ra.rider_id = ?1
+               AND ra.status = 'OFFERED'
+               AND ra.expires_at > ?2
+               AND o.status IN ('PREPARING', 'READY_FOR_PICKUP')
+               AND o.rider_id IS NULL
+             ORDER BY ra.offered_at ASC LIMIT 20",
         )
+        .bind(&[rider_id.clone().into(), now.into()])?
         .all()
         .await?
-        .results::<HashMap<String, serde_json::Value>>()?;
+        .results::<HashMap<String, serde_json::Value>>()?
+    } else {
+        Vec::new()
+    };
 
     let active_orders = db
         .prepare(
@@ -174,31 +339,65 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
         return json_err(404, "ORDER_NOT_FOUND", "Order not found");
     };
 
-    if val_str(order_row.get("status")) != "READY_FOR_PICKUP" || order_row.get("rider_id").and_then(|v| v.as_str()).is_some() {
+    let current_status = val_str(order_row.get("status"));
+    if (current_status != "PREPARING" && current_status != "READY_FOR_PICKUP")
+        || order_row.get("rider_id").and_then(|v| v.as_str()).is_some()
+    {
         return json_err(409, "ALREADY_CLAIMED", "Order is no longer available for pickup");
     }
 
-    let assign_id = new_id("asg");
     let now = now_utc();
-    let expires = (chrono::Utc::now() + chrono::Duration::seconds(90)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let fee = val_i64(order_row.get("delivery_fee_minor"));
-
-    // Insert active assignment; unique partial index prevents concurrent double-claim
-    let insert_res = db
-        .prepare(
-            "INSERT INTO rider_assignments (id, order_id, rider_id, status, delivery_fee_minor, offered_at, expires_at, responded_at)
-             VALUES (?1, ?2, ?3, 'ACCEPTED', ?4, ?5, ?6, ?5)"
-        )
-        .bind(&[assign_id.clone().into(), order_id.into(), rider_id.clone().into(), d1_int(fee).into(), now.clone().into(), expires.into()])?
+    // Expire any elapsed offers before checking ownership
+    let _ = db
+        .prepare("UPDATE rider_assignments SET status = 'EXPIRED', responded_at = ?1 WHERE order_id = ?2 AND status = 'OFFERED' AND expires_at <= ?1")
+        .bind(&[now.clone().into(), order_id.into()])?
         .run()
         .await;
 
-    if insert_res.is_err() {
-        return json_err(409, "ALREADY_CLAIMED", "Another rider already claimed this delivery");
-    }
+    let active_offer = db
+        .prepare("SELECT id, rider_id FROM rider_assignments WHERE order_id = ?1 AND status = 'OFFERED' AND expires_at > ?2 LIMIT 1")
+        .bind(&[order_id.into(), now.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+
+    let assign_id = if let Some(offer_row) = active_offer {
+        let offered_rider = val_str(offer_row.get("rider_id"));
+        if offered_rider != rider_id {
+            return json_err(409, "OFFERED_TO_ANOTHER_RIDER", "This order is currently offered to another rider");
+        }
+        let oid = val_str(offer_row.get("id"));
+        let upd_offer = db
+            .prepare("UPDATE rider_assignments SET status = 'ACCEPTED', responded_at = ?1 WHERE id = ?2 AND rider_id = ?3 AND status = 'OFFERED'")
+            .bind(&[now.clone().into(), oid.clone().into(), rider_id.clone().into()])?
+            .run()
+            .await?;
+        if upd_offer.meta()?.and_then(|m| m.changes).unwrap_or(0) != 1 {
+            return json_err(409, "OFFER_EXPIRED", "This offer has expired and moved to another rider");
+        }
+        oid
+    } else {
+        let aid = new_id("asg");
+        let expires = (chrono::Utc::now() + chrono::Duration::seconds(OFFER_TTL_SECONDS))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let fee = val_i64(order_row.get("delivery_fee_minor"));
+        let insert_res = db
+            .prepare(
+                "INSERT INTO rider_assignments (id, order_id, rider_id, status, delivery_fee_minor, offered_at, expires_at, responded_at)
+                 VALUES (?1, ?2, ?3, 'ACCEPTED', ?4, ?5, ?6, ?5)"
+            )
+            .bind(&[aid.clone().into(), order_id.into(), rider_id.clone().into(), d1_int(fee).into(), now.clone().into(), expires.into()])?
+            .run()
+            .await;
+
+        if insert_res.is_err() {
+            return json_err(409, "ALREADY_CLAIMED", "Another rider already claimed this delivery");
+        }
+        aid
+    };
 
     let upd = db
-        .prepare("UPDATE orders SET status = 'RIDER_ASSIGNED', rider_id = ?1, updated_at = ?2 WHERE id = ?3 AND rider_id IS NULL AND status = 'READY_FOR_PICKUP'")
+        .prepare("UPDATE orders SET status = 'RIDER_ASSIGNED', rider_id = ?1, updated_at = ?2 WHERE id = ?3 AND rider_id IS NULL AND status IN ('PREPARING', 'READY_FOR_PICKUP')")
         .bind(&[rider_id.clone().into(), now.clone().into(), order_id.into()])?
         .run()
         .await?;
@@ -219,24 +418,59 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
     let hist_id = new_id("osh");
     db.prepare(
         "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, changed_by_role, note, created_at)
-         VALUES (?1, ?2, 'READY_FOR_PICKUP', 'RIDER_ASSIGNED', ?3, 'RIDER', 'Rider accepted delivery', ?4)"
+         VALUES (?1, ?2, ?3, 'RIDER_ASSIGNED', ?4, 'RIDER', 'Rider accepted delivery', ?5)"
     )
-    .bind(&[hist_id.into(), order_id.into(), user.id.into(), now.clone().into()])?
+    .bind(&[hist_id.into(), order_id.into(), current_status.into(), user.id.into(), now.clone().into()])?
     .run()
     .await?;
 
+    let rest_id_for_evt = val_str(order_row.get("restaurant_id"));
     let event = RealtimeEvent {
         event_type: "RIDER_ASSIGNMENT_UPDATED".to_string(),
         order_id: Some(order_id.to_string()),
-        restaurant_id: Some(val_str(order_row.get("restaurant_id"))),
+        restaurant_id: Some(rest_id_for_evt.clone()),
         rider_id: Some(rider_id),
         customer_id: Some(val_str(order_row.get("customer_id"))),
         payload: serde_json::json!({ "status": "RIDER_ASSIGNED" }),
         timestamp: now,
     };
-    publish_event(env, &format!("order:{order_id}"), event).await;
+    publish_event(env, &format!("order:{order_id}"), event.clone()).await;
+    if !rest_id_for_evt.is_empty() {
+        publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
+    }
 
     json_ok(serde_json::json!({ "assignment_id": assign_id, "order_id": order_id, "status": "RIDER_ASSIGNED" }), 200)
+}
+
+/// Rejects/skips the current rider's active 15s offer and immediately dispatches
+/// the order to the next eligible ONLINE rider.
+pub async fn reject_delivery(req: Request, env: &Env, order_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::Rider]) {
+        return json_err(s, c, &m);
+    }
+    let Some(rider_id) = user.rider_id else {
+        return json_err(403, "NO_RIDER", "No rider profile");
+    };
+
+    let db = get_d1(env)?;
+    let now = now_utc();
+    db.prepare(
+        "UPDATE rider_assignments
+         SET status = 'REJECTED', responded_at = ?1
+         WHERE order_id = ?2 AND rider_id = ?3 AND status = 'OFFERED'",
+    )
+    .bind(&[now.into(), order_id.into(), rider_id.into()])?
+    .run()
+    .await?;
+
+    // Immediately rotate this order to the next available ONLINE rider
+    let _ = dispatch_pending_orders(&db).await;
+
+    json_ok(serde_json::json!({ "order_id": order_id, "status": "REJECTED" }), 200)
 }
 
 #[derive(Deserialize)]
@@ -391,16 +625,20 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
             .await;
     }
 
+    let rest_id_for_evt = val_str(order_row.get("restaurant_id"));
     let event = RealtimeEvent {
         event_type: "ORDER_STATUS_UPDATED".to_string(),
         order_id: Some(order_id.to_string()),
-        restaurant_id: Some(val_str(order_row.get("restaurant_id"))),
+        restaurant_id: Some(rest_id_for_evt.clone()),
         rider_id: Some(rider_id),
         customer_id: Some(val_str(order_row.get("customer_id"))),
         payload: serde_json::json!({ "status": target.as_str() }),
         timestamp: now,
     };
-    publish_event(env, &format!("order:{order_id}"), event).await;
+    publish_event(env, &format!("order:{order_id}"), event.clone()).await;
+    if !rest_id_for_evt.is_empty() {
+        publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
+    }
 
     json_ok(serde_json::json!({ "order_id": order_id, "status": target.as_str() }), 200)
 }
