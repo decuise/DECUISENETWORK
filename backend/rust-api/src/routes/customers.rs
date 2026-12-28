@@ -364,7 +364,12 @@ pub async fn create_support_ticket(mut req: Request, env: &Env) -> Result<Respon
         id.clone().into(),
         user.id.into(),
         user.role.as_str().into(),
-        body.order_id.unwrap_or_default().into(),
+        crate::utils::d1_opt_str(
+            body.order_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ),
         body.subject.trim().into(),
         body.message.trim().into(),
     ])?
