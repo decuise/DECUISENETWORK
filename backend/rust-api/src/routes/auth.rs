@@ -497,6 +497,7 @@ pub async fn delete_my_account(req: Request, env: &Env) -> Result<Response> {
     }
 
     // Delete personal & notification data first
+    let orig_firebase_uid = user.firebase_uid.clone();
     for sql in [
         "DELETE FROM device_tokens WHERE user_id = ?1",
         "DELETE FROM notification_preferences WHERE user_id = ?1",
@@ -539,5 +540,10 @@ pub async fn delete_my_account(req: Request, env: &Env) -> Result<Response> {
         .await?;
     }
 
-    json_ok(serde_json::json!({ "deleted": true }), 200)
+    // Also delete the user from Firebase Authentication so the email can be reused cleanly
+    let firebase_deleted =
+        crate::notifications::firebase_auth::delete_firebase_auth_user(env, &orig_firebase_uid)
+            .await;
+
+    json_ok(serde_json::json!({ "deleted": true, "firebase_deleted": firebase_deleted }), 200)
 }

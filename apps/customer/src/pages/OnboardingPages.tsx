@@ -181,8 +181,12 @@ export const OnboardingNamePage: React.FC = () => {
   const nameParts = (user?.full_name || '').trim().split(/\s+/);
   const [firstName, setFirstName] = useState(nameParts[0] || '');
   const [lastName, setLastName] = useState(nameParts.slice(1).join(' '));
+  const [phone, setPhone] = useState(user?.phone || '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const phoneDigits = phone.replace(/\D/g, '');
+  const isValidPhone = phoneDigits.length >= 10;
 
   const handleNext = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,18 +194,22 @@ export const OnboardingNamePage: React.FC = () => {
     if (!firstName.trim()) {
       return setError('Please enter your first name.');
     }
+    if (!isValidPhone) {
+      return setError('Please enter a valid 10-digit mobile number.');
+    }
     const fullName = [firstName.trim(), lastName.trim()].filter(Boolean).join(' ');
+    const cleanPhone = phone.trim();
     setSaving(true);
     try {
       const pendingEmail = sessionStorage.getItem('decuise_pending_email');
       const pendingPassword = sessionStorage.getItem('decuise_pending_password');
 
       if (!user && pendingEmail && pendingPassword) {
-        await register(fullName, pendingEmail, '', pendingPassword);
+        await register(fullName, pendingEmail, cleanPhone, pendingPassword);
         sessionStorage.removeItem('decuise_pending_email');
         sessionStorage.removeItem('decuise_pending_password');
       } else if (user) {
-        await apiClient.put('/api/v1/auth/profile', { full_name: fullName }).catch(() => {});
+        await apiClient.put('/api/v1/auth/profile', { full_name: fullName, phone: cleanPhone }).catch(() => {});
       }
 
       localStorage.setItem('decuise_customer_name', fullName);
@@ -246,15 +254,31 @@ export const OnboardingNamePage: React.FC = () => {
             />
           </div>
 
+          <div>
+            <label htmlFor="onb-phone" className="block font-label text-label-lg text-brand-dark mb-1.5">
+              Enter your mobile number<span className="text-error">*</span>
+            </label>
+            <input
+              id="onb-phone"
+              type="tel"
+              inputMode="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+91 98765 43210"
+              required
+              className="w-full rounded-xl bg-[#EAEAEA] border border-transparent focus:border-brand-orange focus:bg-brand-white px-4 py-3 text-body-md font-medium text-brand-dark placeholder:text-muted-text focus:ring-0 transition-colors"
+            />
+          </div>
+
           {error && <p className="font-body text-body-sm text-error">{error}</p>}
         </div>
 
         <div className="flex justify-end pt-6">
           <button
             type="submit"
-            disabled={!firstName.trim() || saving}
+            disabled={!firstName.trim() || !isValidPhone || saving}
             className={`px-9 py-2.5 rounded-lg font-label text-label-lg transition-colors ${
-              firstName.trim() && !saving
+              firstName.trim() && isValidPhone && !saving
                 ? 'bg-[#EFEA5A] hover:bg-[#E5DF46] text-brand-dark font-bold'
                 : 'bg-[#EAEAEA] text-muted-text cursor-not-allowed'
             }`}
