@@ -39,6 +39,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             Ok(resp)
         })
         .put_async("/api/v1/auth/profile", |req, ctx| async move { routes::auth::update_profile(req, &ctx.env).await })
+        .delete_async("/api/v1/auth/account", |req, ctx| async move { routes::auth::delete_my_account(req, &ctx.env).await })
         // Customer endpoints
         .get_async("/api/v1/customers/addresses", |req, ctx| async move { routes::customers::list_addresses(req, &ctx.env).await })
         .post_async("/api/v1/customers/addresses", |req, ctx| async move { routes::customers::create_address(req, &ctx.env).await })

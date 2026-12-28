@@ -445,3 +445,91 @@ pub async fn verify_email_otp(mut req: Request, env: &Env) -> Result<Response> {
 
     json_ok(serde_json::json!({ "verified": true, "email": email, "is_new_user": is_new_user }), 200)
 }
+
+/// Permanently deletes (or anonymizes if historical orders reference the user) the
+/// authenticated customer's account and personal data.
+pub async fn delete_my_account(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if user.role != crate::domain::models::UserRole::Customer {
+        return json_err(
+            403,
+            "CUSTOMER_ONLY",
+            "Only customer accounts can be deleted from the customer app. Contact support for partner or rider accounts.",
+        );
+    }
+
+    let db = get_d1(env)?;
+
+    // Block deletion while an active order is still in progress
+    let active_row = db
+        .prepare(
+            "SELECT COUNT(*) AS cnt FROM orders
+             WHERE customer_id = ?1
+               AND status IN ('PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY')",
+        )
+        .bind(&[user.id.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+        .ok()
+        .flatten();
+    if active_row
+        .as_ref()
+        .map(|r| crate::utils::val_i64(r.get("cnt")))
+        .unwrap_or(0)
+        > 0
+    {
+        return json_err(
+            409,
+            "ACTIVE_ORDERS_EXIST",
+            "You have an active order in progress. Please wait until it is delivered or cancelled before deleting your account.",
+        );
+    }
+
+    // Delete personal & notification data first
+    for sql in [
+        "DELETE FROM device_tokens WHERE user_id = ?1",
+        "DELETE FROM notification_preferences WHERE user_id = ?1",
+        "DELETE FROM notification_outbox WHERE user_id = ?1",
+        "DELETE FROM notifications WHERE user_id = ?1",
+        "DELETE FROM favourites WHERE customer_id = ?1",
+        "DELETE FROM user_addresses WHERE user_id = ?1",
+        "DELETE FROM support_tickets WHERE user_id = ?1",
+    ] {
+        let _ = db
+            .prepare(sql)
+            .bind(&[user.id.clone().into()])?
+            .run()
+            .await;
+    }
+
+    // Hard-delete user row; if historical orders/payments reference users(id), anonymize & deactivate instead.
+    let hard_del = db
+        .prepare("DELETE FROM users WHERE id = ?1")
+        .bind(&[user.id.clone().into()])?
+        .run()
+        .await;
+    if hard_del.is_err() {
+        let anon_uid = format!("deleted_{}", user.id);
+        let anon_email = format!("deleted_{}@deleted.invalid", user.id);
+        let now = now_utc();
+        db.prepare(
+            "UPDATE users
+             SET firebase_uid = ?1,
+                 email = ?2,
+                 full_name = 'Deleted User',
+                 phone = NULL,
+                 status = 'SUSPENDED',
+                 email_verified = 0,
+                 updated_at = ?3
+             WHERE id = ?4",
+        )
+        .bind(&[anon_uid.into(), anon_email.into(), now.into(), user.id.into()])?
+        .run()
+        .await?;
+    }
+
+    json_ok(serde_json::json!({ "deleted": true }), 200)
+}

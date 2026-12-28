@@ -675,8 +675,8 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
         .prepare(
             "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
                     r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
-                    cu.full_name as customer_name, cu.phone as customer_phone,
-                    ru.full_name as rider_name, ru.phone as rider_phone
+                    cu.full_name as customer_name, cu.phone as customer_phone, cu.email as customer_email,
+                    ru.full_name as rider_name, ru.phone as rider_phone, ru.email as rider_email
              FROM orders o
              JOIN restaurants r ON o.restaurant_id = r.id
              JOIN users cu ON o.customer_id = cu.id

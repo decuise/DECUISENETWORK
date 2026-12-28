@@ -21,7 +21,7 @@ import { SearchPage } from './pages/SearchPage';
 import { CartAndCheckoutPage } from './pages/CartCheckoutPages';
 import { OrderHistoryPage, OrderTrackingPage } from './pages/OrderPages';
 import { PaymentStatusPage } from './pages/PaymentStatusPage';
-import { AddressesPage, EditProfilePrivacyPage, FavouritesPage, NotificationsPage, PaymentsHistoryPage, ProfilePage, SupportPage } from './pages/AccountPages';
+import { AddressesPage, DeleteAccountPage, EditProfilePrivacyPage, FavouritesPage, NotificationsPage, PaymentsHistoryPage, ProfilePage, SupportPage } from './pages/AccountPages';
 import { ComingSoonPage } from './pages/ComingSoonPage';
 
 const DEV_UNLOCK_KEY = 'decuise_dev_unlocked';
@@ -73,8 +73,8 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [showNativeIntro]);
 
-  if (typeof window !== 'undefined' && (window.location.pathname === '/privacy' || window.location.pathname === '/delete-account')) {
-    window.location.replace(window.location.pathname === '/delete-account' ? '/privacy.html#delete-account' : '/privacy.html');
+  if (typeof window !== 'undefined' && window.location.pathname === '/privacy') {
+    window.location.replace('/privacy.html');
     return null;
   }
 
@@ -137,6 +137,7 @@ export const App: React.FC = () => {
             <Route path="/support" element={<ProtectedRoute><CustomerShell><SupportPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/profile" element={<ProtectedRoute><CustomerShell><ProfilePage /></CustomerShell></ProtectedRoute>} />
             <Route path="/profile/edit" element={<ProtectedRoute><CustomerShell><EditProfilePrivacyPage /></CustomerShell></ProtectedRoute>} />
+            <Route path="/delete-account" element={<ProtectedRoute><CustomerShell><DeleteAccountPage /></CustomerShell></ProtectedRoute>} />
           </Routes>
           </CartProvider>
         </LocationProvider>

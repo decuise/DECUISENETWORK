@@ -960,50 +960,429 @@ export const AdminRidersPage: React.FC = () => {
 };
 
 
+type AdminOrderDetail = Order & {
+  customer_phone?: string;
+  customer_email?: string;
+  restaurant_phone?: string;
+  restaurant_address?: string;
+  rider_name?: string;
+  rider_phone?: string;
+  rider_email?: string;
+};
+
 export const AdminOrdersAndCustomersPage: React.FC = () => {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [orders, setOrders] = useState<AdminOrderDetail[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DELIVERED' | 'CANCELLED'>('ALL');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<AdminOrderDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const r = await apiClient.get<AdminOrderDetail[]>('/api/v1/orders');
+      setOrders(r.data ?? []);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    apiClient.get<Order[]>('/api/v1/orders').then((r) => setOrders(r.data ?? []));
+    void load();
   }, []);
 
-  const filtered = statusFilter === 'ALL' ? orders : orders.filter((o) => o.status === statusFilter);
+  const openOrder = async (o: AdminOrderDetail) => {
+    setSelected(o);
+    setLoadingDetail(true);
+    try {
+      const res = await apiClient.get<AdminOrderDetail>(`/api/v1/orders/${o.id}`);
+      if (res.data) setSelected(res.data);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const isActiveStatus = (st: string) =>
+    ['PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY'].includes(st);
+
+  const activeCount = orders.filter((o) => isActiveStatus(o.status)).length;
+  const deliveredCount = orders.filter((o) => o.status === 'DELIVERED').length;
+  const cancelledCount = orders.filter((o) => o.status === 'CANCELLED').length;
+  const paidRevenueMinor = orders
+    .filter((o) => o.payment_status === 'PAID')
+    .reduce((sum, o) => sum + (o.total_minor || 0), 0);
+
+  const displayPaymentStatus = (o: Order) =>
+    o.status === 'CANCELLED' && o.payment_status === 'PENDING' ? 'CANCELLED' : o.payment_status;
+
+  const q = query.trim().toLowerCase();
+  const filtered = orders.filter((o) => {
+    if (statusFilter === 'ACTIVE' && !isActiveStatus(o.status)) return false;
+    if (statusFilter === 'DELIVERED' && o.status !== 'DELIVERED') return false;
+    if (statusFilter === 'CANCELLED' && o.status !== 'CANCELLED') return false;
+    if (!q) return true;
+    return (
+      (o.order_number || '').toLowerCase().includes(q) ||
+      (o.customer_name || '').toLowerCase().includes(q) ||
+      (o.restaurant_name || '').toLowerCase().includes(q) ||
+      (o.status || '').toLowerCase().includes(q)
+    );
+  });
+
+  const orderStatusBadge = (st: string) => {
+    if (st === 'DELIVERED') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    if (st === 'CANCELLED') return 'bg-rose-50 text-rose-700 border-rose-200';
+    return 'bg-brand-orange/10 text-brand-orange border-brand-orange/25';
+  };
+
+  const paymentBadge = (st: string) => {
+    if (st === 'PAID') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    if (st === 'CANCELLED') return 'bg-slate-100 text-slate-600 border-slate-200';
+    if (st === 'FAILED') return 'bg-rose-50 text-rose-700 border-rose-200';
+    if (st === 'REFUNDED' || st === 'PARTIALLY_REFUNDED') return 'bg-purple-50 text-purple-700 border-purple-200';
+    return 'bg-amber-50 text-amber-700 border-amber-200';
+  };
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="font-headline text-headline-sm text-brand-dark">All Platform Orders</h2>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-md">
-            <option value="ALL">All Statuses</option>
-            <option value="PENDING">Pending</option>
-            <option value="CONFIRMED">Confirmed</option>
-            <option value="PREPARING">Preparing</option>
-            <option value="READY_FOR_PICKUP">Ready for Pickup</option>
-            <option value="RIDER_ASSIGNED">Rider Assigned</option>
-            <option value="DELIVERED">Delivered</option>
-            <option value="CANCELLED">Cancelled</option>
-          </select>
+    <div className="flex flex-col gap-5">
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4">
+          <div className="text-[11px] font-label text-muted-text uppercase">Total Orders</div>
+          <div className="font-headline text-2xl font-bold text-brand-dark mt-1">{loading ? '—' : orders.length}</div>
         </div>
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr><th className="p-3">Order #</th><th className="p-3">Customer</th><th className="p-3">Restaurant</th><th className="p-3">Total</th><th className="p-3">Order Status</th><th className="p-3">Payment</th></tr>
-          </thead>
-          <tbody>
-            {filtered.map((o) => (
-              <tr key={o.id} className="border-b border-brand-light">
-                <td className="p-3 font-mono text-mono-sm font-bold">{o.order_number}</td>
-                <td className="p-3">{o.customer_name || o.customer_id}</td>
-                <td className="p-3">{o.restaurant_name || o.restaurant_id}</td>
-                <td className="p-3 tabular-nums">{formatMoney(o.total_minor)}</td>
-                <td className="p-3">{o.status}</td>
-                <td className="p-3">{o.payment_status}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="bg-surface border border-brand-light rounded-2xl p-4">
+          <div className="text-[11px] font-label text-muted-text uppercase">Active</div>
+          <div className="font-headline text-2xl font-bold text-brand-orange mt-1">{loading ? '—' : activeCount}</div>
+        </div>
+        <div className="bg-surface border border-brand-light rounded-2xl p-4">
+          <div className="text-[11px] font-label text-muted-text uppercase">Delivered</div>
+          <div className="font-headline text-2xl font-bold text-emerald-700 mt-1">{loading ? '—' : deliveredCount}</div>
+        </div>
+        <div className="bg-surface border border-brand-light rounded-2xl p-4">
+          <div className="text-[11px] font-label text-muted-text uppercase">Cancelled</div>
+          <div className="font-headline text-2xl font-bold text-rose-700 mt-1">{loading ? '—' : cancelledCount}</div>
+        </div>
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 col-span-2 lg:col-span-1">
+          <div className="text-[11px] font-label text-muted-text uppercase">Paid Revenue</div>
+          <div className="font-headline text-2xl font-bold text-brand-dark tabular-nums mt-1">
+            {loading ? '—' : formatMoney(paidRevenueMinor)}
+          </div>
+        </div>
       </div>
+
+      {/* Orders Table Card */}
+      <div className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">All Platform Orders</h2>
+            <p className="text-xs text-muted-text mt-0.5">Search, filter, and inspect every order across DECuise.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search order #, customer, restaurant..."
+              className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark w-60 focus:outline-none focus:border-brand-orange"
+            />
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-3 py-1.5 rounded-full border border-brand-light text-xs font-label text-brand-dark hover:bg-surface-subtle"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Pills */}
+        <div className="flex flex-wrap gap-2 mb-4">
+          {([
+            { k: 'ALL', label: `All (${orders.length})` },
+            { k: 'ACTIVE', label: `Active (${activeCount})` },
+            { k: 'DELIVERED', label: `Delivered (${deliveredCount})` },
+            { k: 'CANCELLED', label: `Cancelled (${cancelledCount})` },
+          ] as const).map((t) => (
+            <button
+              key={t.k}
+              type="button"
+              onClick={() => setStatusFilter(t.k)}
+              className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                statusFilter === t.k
+                  ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                  : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-body text-sm">
+            <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+              <tr>
+                <th className="py-3 px-3">Order #</th>
+                <th className="py-3 px-3">Customer</th>
+                <th className="py-3 px-3">Restaurant</th>
+                <th className="py-3 px-3">Date</th>
+                <th className="py-3 px-3">Total</th>
+                <th className="py-3 px-3">Order Status</th>
+                <th className="py-3 px-3">Payment</th>
+                <th className="py-3 px-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-brand-light/70">
+              {filtered.map((o) => {
+                const payStatus = displayPaymentStatus(o);
+                const dateStr = o.created_at
+                  ? new Date(o.created_at).toLocaleString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  : '—';
+                return (
+                  <tr key={o.id} className="hover:bg-surface-subtle/60 transition-colors">
+                    <td className="py-3 px-3 font-mono text-xs font-bold text-brand-dark whitespace-nowrap">
+                      {o.order_number}
+                    </td>
+                    <td className="py-3 px-3 text-xs text-brand-dark whitespace-nowrap">
+                      {o.customer_name || o.customer_id}
+                    </td>
+                    <td className="py-3 px-3 text-xs font-medium text-brand-dark whitespace-nowrap">
+                      {o.restaurant_name || o.restaurant_id}
+                    </td>
+                    <td className="py-3 px-3 text-xs text-muted-text whitespace-nowrap">{dateStr}</td>
+                    <td className="py-3 px-3 text-xs font-bold text-brand-dark tabular-nums whitespace-nowrap">
+                      {formatMoney(o.total_minor)}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${orderStatusBadge(
+                          o.status
+                        )}`}
+                      >
+                        {o.status.replace(/_/g, ' ')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${paymentBadge(
+                          payStatus
+                        )}`}
+                      >
+                        {payStatus.replace(/_/g, ' ')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => void openOrder(o)}
+                        className="px-3 py-1 rounded-full border border-brand-light bg-surface-subtle text-brand-dark font-label text-xs hover:border-brand-orange hover:text-brand-orange transition-colors"
+                      >
+                        Open
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!loading && filtered.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-muted-text text-sm">
+                    No orders match your filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Order Details Modal */}
+      {selected && (
+        <div
+          className="fixed inset-0 z-50 bg-brand-dark/45 flex items-center justify-center p-4"
+          onClick={() => setSelected(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-xl bg-brand-white rounded-2xl border border-brand-light shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-brand-light flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-mono text-base font-bold text-brand-dark">{selected.order_number}</h3>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${orderStatusBadge(
+                      selected.status
+                    )}`}
+                  >
+                    {selected.status.replace(/_/g, ' ')}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${paymentBadge(
+                      displayPaymentStatus(selected)
+                    )}`}
+                  >
+                    {displayPaymentStatus(selected).replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <div className="text-xs text-muted-text mt-1">
+                  {selected.created_at ? new Date(selected.created_at).toLocaleString() : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                aria-label="Close order details"
+                className="w-8 h-8 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark inline-flex items-center justify-center"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex flex-col gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="rounded-xl border border-brand-light bg-surface-subtle p-3.5 flex flex-col gap-1">
+                  <div className="text-[10px] font-label uppercase text-muted-text flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px] text-brand-orange">person</span>
+                    <span>Customer</span>
+                  </div>
+                  <div className="font-label text-sm font-bold text-brand-dark">
+                    {selected.customer_name || selected.customer_id}
+                  </div>
+                  {selected.customer_phone ? (
+                    <a href={`tel:${selected.customer_phone}`} className="text-brand-orange hover:underline font-medium">
+                      {selected.customer_phone}
+                    </a>
+                  ) : (
+                    <span className="text-muted-text">No phone</span>
+                  )}
+                  {selected.customer_email && (
+                    <div className="text-muted-text break-all text-[11px]">{selected.customer_email}</div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-brand-light bg-surface-subtle p-3.5 flex flex-col gap-1">
+                  <div className="text-[10px] font-label uppercase text-muted-text flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px] text-brand-orange">storefront</span>
+                    <span>Restaurant</span>
+                  </div>
+                  <div className="font-label text-sm font-bold text-brand-dark">
+                    {selected.restaurant_name || selected.restaurant_id}
+                  </div>
+                  {selected.restaurant_phone ? (
+                    <a href={`tel:${selected.restaurant_phone}`} className="text-brand-orange hover:underline font-medium">
+                      {selected.restaurant_phone}
+                    </a>
+                  ) : (
+                    <span className="text-muted-text">No phone</span>
+                  )}
+                  {selected.restaurant_address && (
+                    <div className="text-muted-text text-[11px] line-clamp-2">{selected.restaurant_address}</div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-brand-light bg-surface-subtle p-3.5 flex flex-col gap-1">
+                  <div className="text-[10px] font-label uppercase text-muted-text flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px] text-brand-orange">two_wheeler</span>
+                    <span>Rider</span>
+                  </div>
+                  {selected.rider_name || selected.rider_id ? (
+                    <>
+                      <div className="font-label text-sm font-bold text-brand-dark">
+                        {selected.rider_name || selected.rider_id}
+                      </div>
+                      {selected.rider_phone ? (
+                        <a href={`tel:${selected.rider_phone}`} className="text-brand-orange hover:underline font-medium">
+                          {selected.rider_phone}
+                        </a>
+                      ) : (
+                        <span className="text-muted-text">No phone</span>
+                      )}
+                      {selected.rider_email && (
+                        <div className="text-muted-text break-all text-[11px]">{selected.rider_email}</div>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-muted-text mt-1">Not assigned yet</span>
+                  )}
+                </div>
+              </div>
+
+              {selected.delivery_address_snapshot && (
+                <div className="rounded-xl border border-brand-light bg-surface-subtle p-3.5 text-xs">
+                  <div className="text-[10px] font-label uppercase text-muted-text mb-1">Delivery Address</div>
+                  <div className="text-brand-dark">{selected.delivery_address_snapshot}</div>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-brand-light p-4">
+                <div className="text-[11px] font-label uppercase text-muted-text mb-2">Order Items</div>
+                {loadingDetail ? (
+                  <div className="text-xs text-muted-text py-2">Loading items...</div>
+                ) : (selected.items ?? []).length === 0 ? (
+                  <div className="text-xs text-muted-text py-2">No item details available.</div>
+                ) : (
+                  <div className="divide-y divide-brand-light/70">
+                    {(selected.items ?? []).map((it) => (
+                      <div key={it.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-brand-dark">
+                          <strong>{it.quantity}×</strong> {it.item_name}
+                        </span>
+                        <span className="font-label tabular-nums text-brand-dark">
+                          {formatMoney(it.total_price_minor)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-brand-light bg-surface-subtle p-4 flex flex-col gap-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-text">Subtotal</span>
+                  <span className="tabular-nums">{formatMoney(selected.subtotal_minor)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-text">Delivery Fee</span>
+                  <span className="tabular-nums">{formatMoney(selected.delivery_fee_minor)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-text">Platform Fee</span>
+                  <span className="tabular-nums">{formatMoney(selected.platform_fee_minor)}</span>
+                </div>
+                {selected.discount_minor > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Discount</span>
+                    <span className="tabular-nums">-{formatMoney(selected.discount_minor)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between font-headline text-sm font-bold text-brand-dark pt-2 border-t border-brand-light mt-1">
+                  <span>Total</span>
+                  <span className="tabular-nums">{formatMoney(selected.total_minor)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-brand-light bg-surface-subtle flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="px-4 py-2 rounded-full border border-brand-light bg-brand-white text-brand-dark font-label text-xs hover:bg-surface-subtle"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -333,6 +333,75 @@ export const EditProfilePrivacyPage: React.FC = () => {
   const [savedMsg, setSavedMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  // Email OTP gate before opening /delete-account
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpSentMsg, setOtpSentMsg] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
+  const sendDeleteOtp = async () => {
+    if (!user?.email) {
+      setOtpError('No registered email found for this account.');
+      return;
+    }
+    setOtpSending(true);
+    setOtpError('');
+    setOtpSentMsg('');
+    try {
+      await apiClient.post('/api/v1/auth/send-email-otp', { email: user.email });
+      setOtpSentMsg(`A 6-digit verification code was sent to ${user.email}.`);
+      setResendCooldown(30);
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'Unable to send OTP. Please try again.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const openDeleteOtpModal = () => {
+    setOtpCode('');
+    setOtpError('');
+    setOtpSentMsg('');
+    setOtpModalOpen(true);
+    void sendDeleteOtp();
+  };
+
+  const verifyDeleteOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.email || otpCode.trim().length < 6) {
+      setOtpError('Please enter the 6-digit OTP sent to your email.');
+      return;
+    }
+    setOtpVerifying(true);
+    setOtpError('');
+    try {
+      await apiClient.post('/api/v1/auth/verify-email-otp', {
+        email: user.email,
+        code: otpCode.trim(),
+      });
+      try {
+        sessionStorage.setItem('decuise_delete_otp_verified', String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
+      setOtpModalOpen(false);
+      navigate('/delete-account');
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'Invalid or expired OTP. Please try again.');
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
+
   useEffect(() => {
     setFullName(user?.full_name || '');
     setPhone(user?.phone || '');
@@ -582,14 +651,395 @@ export const EditProfilePrivacyPage: React.FC = () => {
             <span className="font-body text-sm text-brand-dark">Privacy Policy</span>
             <span className="material-symbols-outlined text-[18px] text-muted-text">chevron_right</span>
           </a>
-          <a
-            href="/privacy.html#delete-account"
-            className="flex items-center justify-between px-5 py-3.5 hover:bg-error/5 transition-colors text-error"
+          <button
+            type="button"
+            onClick={openDeleteOtpModal}
+            className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-error/5 transition-colors text-error text-left"
           >
             <span className="font-body text-sm">Delete Account &amp; Data</span>
             <span className="material-symbols-outlined text-[18px]">chevron_right</span>
-          </a>
+          </button>
         </section>
+
+        {/* Email OTP Verification Modal before Delete Account */}
+        {otpModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-brand-dark/50 flex items-center justify-center p-4"
+            onClick={() => !otpVerifying && setOtpModalOpen(false)}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className="w-full max-w-md bg-brand-white rounded-2xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="w-10 h-10 rounded-full bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-[22px]">verified_user</span>
+                  </span>
+                  <div>
+                    <h3 className="font-headline text-lg font-bold text-brand-dark">Verify Your Identity</h3>
+                    <p className="font-body text-xs text-muted-text mt-0.5 leading-relaxed">
+                      Enter the 6-digit OTP sent to your registered email to continue to account deletion.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOtpModalOpen(false)}
+                  aria-label="Close OTP verification"
+                  className="w-8 h-8 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark inline-flex items-center justify-center shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              {otpSentMsg && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+                  {otpSentMsg}
+                </div>
+              )}
+
+              <form onSubmit={verifyDeleteOtp} className="flex flex-col gap-3.5">
+                <div>
+                  <label htmlFor="delete-otp-input" className="block font-label text-xs text-brand-dark mb-1.5">
+                    6-Digit OTP Code
+                  </label>
+                  <input
+                    id="delete-otp-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••••"
+                    autoFocus
+                    className="w-full rounded-xl bg-surface-subtle border border-brand-light px-4 py-3 text-center font-mono text-xl tracking-[0.4em] text-brand-dark focus:outline-none focus:border-brand-orange"
+                  />
+                </div>
+
+                {otpError && (
+                  <div className="rounded-xl border border-error/30 bg-error/10 px-3.5 py-2.5 text-xs text-error">
+                    {otpError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-xs pt-0.5">
+                  <span className="text-muted-text">Didn&apos;t receive the code?</span>
+                  <button
+                    type="button"
+                    disabled={otpSending || resendCooldown > 0}
+                    onClick={() => void sendDeleteOtp()}
+                    className="font-label text-brand-orange hover:underline disabled:opacity-50"
+                  >
+                    {otpSending ? 'Sending...' : resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setOtpModalOpen(false)}
+                    className="px-4 py-2.5 rounded-xl border border-brand-light bg-brand-white text-brand-dark font-label text-xs hover:bg-surface-subtle"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={otpVerifying || otpCode.trim().length < 6}
+                    className="px-5 py-2.5 rounded-xl bg-brand-orange text-on-brand-orange font-label text-xs hover:opacity-95 disabled:opacity-50"
+                  >
+                    {otpVerifying ? 'Verifying...' : 'Verify & Continue'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const DeleteAccountPage: React.FC = () => {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [reason, setReason] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const isConfirmed = acknowledged && confirmText.trim().toUpperCase() === 'DELETE';
+  const initial = (user?.full_name || user?.email || 'D').trim().charAt(0).toUpperCase();
+
+  useEffect(() => {
+    try {
+      const ts = Number(sessionStorage.getItem('decuise_delete_otp_verified') || 0);
+      // Allow access for 15 minutes after OTP verification
+      if (!ts || Date.now() - ts > 15 * 60 * 1000) {
+        navigate('/profile/edit', { replace: true });
+      }
+    } catch {
+      navigate('/profile/edit', { replace: true });
+    }
+  }, [navigate]);
+
+  const handleDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isConfirmed) return;
+    setDeleting(true);
+    setErrorMsg('');
+    try {
+      await apiClient.delete('/api/v1/auth/account');
+      try {
+        sessionStorage.removeItem('decuise_delete_otp_verified');
+      } catch {
+        // ignore
+      }
+      await logout();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete your account. Please try again.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const deletedItems = [
+    { icon: 'person_off', label: 'Profile details', desc: 'Name, email address, and mobile number' },
+    { icon: 'location_off', label: 'Saved addresses & favourites', desc: 'All delivery pins and liked restaurants' },
+    { icon: 'notifications_off', label: 'Notifications & device tokens', desc: 'Push preferences and alert history' },
+    { icon: 'confirmation_number', label: 'Support tickets', desc: 'Open and previous support conversations' },
+  ];
+
+  const reasonOptions = [
+    { value: 'not_using', label: 'I no longer use DECuise', icon: 'pause_circle' },
+    { value: 'privacy', label: 'Privacy concerns', icon: 'shield' },
+    { value: 'duplicate', label: 'Duplicate account', icon: 'content_copy' },
+    { value: 'other', label: 'Other reason', icon: 'more_horiz' },
+  ];
+
+  return (
+    <div className="min-h-screen bg-surface-subtle pb-14">
+      <div className="max-w-5xl mx-auto px-4 md:px-6 pt-6 flex flex-col gap-6">
+        {/* Page Header */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/profile/edit')}
+            aria-label="Back to Edit Profile & Privacy"
+            className="w-10 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:bg-surface-subtle inline-flex items-center justify-center shrink-0 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div>
+            <h1 className="font-headline text-headline-md text-brand-dark">Delete Account &amp; Data</h1>
+            <p className="font-body text-xs text-muted-text">
+              Review what will be removed and confirm permanent account deletion.
+            </p>
+          </div>
+        </div>
+
+        {/* Account Identity Banner */}
+        <div className="bg-brand-white rounded-2xl border border-brand-light p-5 md:p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-14 h-14 rounded-full bg-gradient-to-br from-brand-orange to-brand-purple text-white font-headline text-xl font-bold flex items-center justify-center shrink-0">
+              {initial}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-headline text-base font-bold text-brand-dark truncate">
+                  {user?.full_name || 'DECuise Member'}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-error/10 text-error font-label text-[10px] font-semibold uppercase tracking-wide">
+                  Permanent Action
+                </span>
+              </div>
+              <div className="font-body text-xs text-muted-text truncate mt-0.5">{user?.email}</div>
+            </div>
+          </div>
+          <a
+            href="/privacy.html"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-brand-light bg-surface-subtle text-brand-dark font-label text-xs hover:border-brand-orange/60 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[16px]">policy</span>
+            <span>Privacy Policy</span>
+          </a>
+        </div>
+
+        {/* Main 2-Column Content */}
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 items-start">
+          {/* Left: Impact Summary */}
+          <div className="lg:col-span-2 flex flex-col gap-4">
+            <section className="bg-brand-white rounded-2xl border border-error/25 p-5 shadow-sm flex flex-col gap-4">
+              <div className="flex items-center gap-2 text-error">
+                <span className="material-symbols-outlined text-[20px]">warning</span>
+                <h2 className="font-headline text-sm font-bold">What gets deleted</h2>
+              </div>
+              <div className="flex flex-col gap-3">
+                {deletedItems.map((item) => (
+                  <div key={item.label} className="flex items-start gap-3">
+                    <span className="w-8 h-8 rounded-lg bg-error/10 text-error inline-flex items-center justify-center shrink-0 mt-0.5">
+                      <span className="material-symbols-outlined text-[17px]">{item.icon}</span>
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-label text-xs font-bold text-brand-dark">{item.label}</div>
+                      <div className="font-body text-[11px] text-muted-text leading-snug">{item.desc}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-xl bg-surface-subtle border border-brand-light p-3.5 text-[11px] text-muted-text leading-relaxed flex items-start gap-2">
+                <span className="material-symbols-outlined text-[16px] text-brand-dark shrink-0 mt-0.5">info</span>
+                <span>
+                  Accounts with active orders cannot be deleted until delivered or cancelled. Completed order receipts
+                  may be kept in anonymized form for legal compliance.
+                </span>
+              </div>
+            </section>
+
+            <div className="bg-brand-white rounded-2xl border border-brand-light p-4 shadow-sm flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-label text-xs font-bold text-brand-dark">Having an issue instead?</div>
+                <div className="text-[11px] text-muted-text">Our support team can help before you leave.</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/support')}
+                className="px-3.5 py-2 rounded-full border border-brand-orange text-brand-orange font-label text-xs hover:bg-brand-orange/5 shrink-0 transition-colors"
+              >
+                Get Help
+              </button>
+            </div>
+          </div>
+
+          {/* Right: Confirmation Form */}
+          <form
+            onSubmit={handleDelete}
+            className="lg:col-span-3 bg-brand-white rounded-2xl border border-brand-light p-5 md:p-6 shadow-sm flex flex-col gap-5"
+          >
+            <div>
+              <div className="flex items-center gap-2 mb-2.5">
+                <span className="w-5 h-5 rounded-full bg-brand-dark text-white text-[11px] font-bold inline-flex items-center justify-center">
+                  1
+                </span>
+                <span className="font-label text-xs font-bold text-brand-dark uppercase tracking-wide">
+                  Reason for leaving <span className="text-muted-text font-normal normal-case">(optional)</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {reasonOptions.map((opt) => {
+                  const selected = reason === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setReason(selected ? '' : opt.value)}
+                      className={`rounded-xl border px-3.5 py-3 text-left transition-all flex items-center gap-2.5 ${
+                        selected
+                          ? 'border-brand-orange bg-brand-orange/5 text-brand-dark shadow-sm'
+                          : 'border-brand-light bg-surface-subtle text-brand-dark hover:border-brand-orange/60'
+                      }`}
+                    >
+                      <span
+                        className={`material-symbols-outlined text-[18px] shrink-0 ${
+                          selected ? 'text-brand-orange' : 'text-muted-text'
+                        }`}
+                      >
+                        {selected ? 'radio_button_checked' : 'radio_button_unchecked'}
+                      </span>
+                      <span className="font-label text-xs">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {reason === 'other' && (
+                <textarea
+                  rows={2}
+                  value={feedback}
+                  onChange={(e) => setFeedback(e.target.value)}
+                  placeholder="Tell us how we can improve (optional)..."
+                  className="mt-2.5 w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-xs text-brand-dark focus:outline-none focus:border-brand-orange resize-none"
+                />
+              )}
+            </div>
+
+            <div className="border-t border-brand-light pt-4">
+              <div className="flex items-center gap-2 mb-2.5">
+                <span className="w-5 h-5 rounded-full bg-brand-dark text-white text-[11px] font-bold inline-flex items-center justify-center">
+                  2
+                </span>
+                <span className="font-label text-xs font-bold text-brand-dark uppercase tracking-wide">
+                  Confirm permanent deletion
+                </span>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl bg-surface-subtle border border-brand-light p-3.5 cursor-pointer mb-3">
+                <input
+                  type="checkbox"
+                  checked={acknowledged}
+                  onChange={(e) => setAcknowledged(e.target.checked)}
+                  className="mt-0.5 rounded border-brand-light text-error focus:ring-error"
+                />
+                <span className="font-body text-xs text-brand-dark leading-relaxed">
+                  I understand that deleting my account is permanent and all personal data listed on the left cannot be
+                  recovered.
+                </span>
+              </label>
+
+              <label htmlFor="delete-confirm-text" className="block font-label text-xs text-brand-dark mb-1.5">
+                Type <strong>DELETE</strong> below to unlock the button
+              </label>
+              <div className="relative">
+                <input
+                  id="delete-confirm-text"
+                  value={confirmText}
+                  onChange={(e) => setConfirmText(e.target.value)}
+                  placeholder="Type DELETE"
+                  autoComplete="off"
+                  className={`w-full rounded-xl border px-4 py-3 pr-10 text-sm font-mono tracking-wider text-brand-dark focus:outline-none transition-colors ${
+                    confirmText.trim().toUpperCase() === 'DELETE'
+                      ? 'border-emerald-500 bg-emerald-50/40'
+                      : 'border-brand-light bg-surface-subtle focus:border-error'
+                  }`}
+                />
+                {confirmText.trim().toUpperCase() === 'DELETE' && (
+                  <span className="material-symbols-outlined text-[20px] text-emerald-600 absolute right-3 top-1/2 -translate-y-1/2">
+                    check_circle
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div className="rounded-xl border border-error/30 bg-error/10 px-4 py-3 text-xs text-error flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px]">error</span>
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => navigate('/profile/edit')}
+                className="w-full sm:w-auto px-6 py-3.5 rounded-xl border border-brand-light bg-brand-white text-brand-dark font-label text-xs hover:bg-surface-subtle transition-colors"
+              >
+                Keep My Account
+              </button>
+              <button
+                type="submit"
+                disabled={deleting || !isConfirmed}
+                className="flex-1 py-3.5 rounded-xl bg-error text-white font-label text-sm shadow-sm hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity inline-flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[18px]">delete_forever</span>
+                <span>{deleting ? 'Deleting Account...' : 'Permanently Delete Account'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   );
