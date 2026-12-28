@@ -136,7 +136,11 @@ export const RiderDashboardPage: React.FC = () => {
   const load = async () => {
     try {
       const res = await apiClient.get<RiderDashboardData>('/api/v1/riders/dashboard');
-      setData(res.data ?? null);
+      if (res.data) {
+        setData(res.data);
+      }
+    } catch {
+      // Keep existing dashboard state on transient polling errors
     } finally {
       setLoading(false);
     }

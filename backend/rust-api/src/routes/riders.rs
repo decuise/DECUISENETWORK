@@ -275,12 +275,12 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
                     cu.full_name as customer_name, cu.phone as customer_phone,
                     (SELECT ua.latitude FROM user_addresses ua
                      WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
-                     ORDER BY CASE WHEN LOWER(o.delivery_address_snapshot) LIKE '%' || LOWER(COALESCE(ua.line1, '')) || '%' THEN 0 ELSE 1 END,
+                     ORDER BY CASE WHEN COALESCE(TRIM(ua.line1), '') != '' AND INSTR(LOWER(o.delivery_address_snapshot), LOWER(TRIM(ua.line1))) > 0 THEN 0 ELSE 1 END,
                               ua.is_default DESC, ua.updated_at DESC
                      LIMIT 1) as delivery_latitude,
                     (SELECT ua.longitude FROM user_addresses ua
                      WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
-                     ORDER BY CASE WHEN LOWER(o.delivery_address_snapshot) LIKE '%' || LOWER(COALESCE(ua.line1, '')) || '%' THEN 0 ELSE 1 END,
+                     ORDER BY CASE WHEN COALESCE(TRIM(ua.line1), '') != '' AND INSTR(LOWER(o.delivery_address_snapshot), LOWER(TRIM(ua.line1))) > 0 THEN 0 ELSE 1 END,
                               ua.is_default DESC, ua.updated_at DESC
                      LIMIT 1) as delivery_longitude
              FROM orders o
