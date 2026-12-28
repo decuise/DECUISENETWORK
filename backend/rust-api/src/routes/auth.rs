@@ -245,16 +245,24 @@ pub async fn send_email_otp(mut req: Request, env: &Env) -> Result<Response> {
         .map(|e| e.trim().to_lowercase())
         .filter(|e| !e.is_empty());
 
-    let (email, scope_user_id, recipient_name) = if let Some(ref u) = auth_user {
-        if u.email_verified && body_email.is_none() {
-            return json_ok(serde_json::json!({ "sent": false, "already_verified": true }), 200);
-        }
-        (u.email.trim().to_lowercase(), u.id.clone(), u.full_name.clone())
-    } else if let Some(e) = body_email {
+    let (email, scope_user_id, recipient_name) = if let Some(e) = body_email {
         if !is_valid_email_format(&e) {
             return json_err(400, "VALIDATION_ERROR", "Please enter a valid email address.");
         }
-        (e.clone(), format!("email:{e}"), "there".to_string())
+        if let Some(ref u) = auth_user {
+            if u.email.trim().eq_ignore_ascii_case(&e) {
+                (e, u.id.clone(), u.full_name.clone())
+            } else {
+                (e.clone(), format!("email:{e}"), "there".to_string())
+            }
+        } else {
+            (e.clone(), format!("email:{e}"), "there".to_string())
+        }
+    } else if let Some(ref u) = auth_user {
+        if u.email_verified {
+            return json_ok(serde_json::json!({ "sent": false, "already_verified": true }), 200);
+        }
+        (u.email.trim().to_lowercase(), u.id.clone(), u.full_name.clone())
     } else {
         return json_err(400, "VALIDATION_ERROR", "Email address is required.");
     };
