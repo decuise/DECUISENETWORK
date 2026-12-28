@@ -402,7 +402,7 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
 
     let db = get_d1(env)?;
     let order = db
-        .prepare("SELECT id, customer_id, restaurant_id, status, rider_id, delivery_fee_minor FROM orders WHERE id = ?1 LIMIT 1")
+        .prepare("SELECT id, order_number, customer_id, restaurant_id, status, rider_id, delivery_fee_minor FROM orders WHERE id = ?1 LIMIT 1")
         .bind(&[order_id.into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -511,12 +511,16 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
         publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
     }
 
+    let disp_num = {
+        let n = val_str(order_row.get("order_number"));
+        if n.is_empty() { order_id.to_string() } else { n }
+    };
     crate::notifications::dispatch_event(
         env,
         &cust_id_for_evt,
         &crate::notifications::NotificationEvent::CustomerRiderAssigned {
             order_id: order_id.to_string(),
-            order_number: order_id.to_string(),
+            order_number: disp_num.clone(),
         },
         &format!("order:{order_id}:rider_assigned:customer"),
     )
@@ -527,7 +531,7 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
             &rest_id_for_evt,
             &crate::notifications::NotificationEvent::PartnerRiderAssigned {
                 order_id: order_id.to_string(),
-                order_number: order_id.to_string(),
+                order_number: disp_num,
             },
             &format!("order:{order_id}:rider_assigned:partner"),
         )
@@ -595,7 +599,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
 
     let db = get_d1(env)?;
     let order = db
-        .prepare("SELECT id, customer_id, restaurant_id, rider_id, status, subtotal_minor, delivery_fee_minor, payment_method FROM orders WHERE id = ?1 AND rider_id = ?2 LIMIT 1")
+        .prepare("SELECT id, order_number, customer_id, restaurant_id, rider_id, status, subtotal_minor, delivery_fee_minor, payment_method FROM orders WHERE id = ?1 AND rider_id = ?2 LIMIT 1")
         .bind(&[order_id.into(), rider_id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -736,6 +740,10 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
         publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
     }
 
+    let disp_num = {
+        let n = val_str(order_row.get("order_number"));
+        if n.is_empty() { order_id.to_string() } else { n }
+    };
     match target {
         OrderStatus::PickedUp => {
             crate::notifications::dispatch_event(
@@ -743,7 +751,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
                 &cust_id_for_evt,
                 &crate::notifications::NotificationEvent::CustomerOrderPickedUp {
                     order_id: order_id.to_string(),
-                    order_number: order_id.to_string(),
+                    order_number: disp_num.clone(),
                 },
                 &format!("order:{order_id}:picked_up:customer"),
             )
@@ -754,7 +762,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
                     &rest_id_for_evt,
                     &crate::notifications::NotificationEvent::PartnerOrderPickedUp {
                         order_id: order_id.to_string(),
-                        order_number: order_id.to_string(),
+                        order_number: disp_num.clone(),
                     },
                     &format!("order:{order_id}:picked_up:partner"),
                 )
@@ -767,7 +775,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
                 &cust_id_for_evt,
                 &crate::notifications::NotificationEvent::CustomerRiderApproaching {
                     order_id: order_id.to_string(),
-                    order_number: order_id.to_string(),
+                    order_number: disp_num.clone(),
                 },
                 &format!("order:{order_id}:out_for_delivery:customer"),
             )
@@ -779,7 +787,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
                 &cust_id_for_evt,
                 &crate::notifications::NotificationEvent::CustomerOrderDelivered {
                     order_id: order_id.to_string(),
-                    order_number: order_id.to_string(),
+                    order_number: disp_num,
                 },
                 &format!("order:{order_id}:delivered:customer"),
             )

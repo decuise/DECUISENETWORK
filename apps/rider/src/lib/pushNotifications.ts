@@ -7,6 +7,7 @@ import {
   PushNotificationSchema,
   Token,
 } from '@capacitor/push-notifications';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { apiClient } from './env';
 
 export interface IncomingPushPayload {
@@ -24,7 +25,6 @@ const DEVICE_ID_KEY = 'decuise_rider_device_id';
 const PERM_PROMPTED_KEY = 'decuise_rider_push_prompted';
 
 let listenersInitialized = false;
-let currentForegroundHandler: ((n: IncomingPushPayload) => void) | null = null;
 let currentNavigateHandler: ((route: string) => void) | null = null;
 let activePermissionStatus: PermissionStatus['receive'] = 'prompt';
 
@@ -131,12 +131,24 @@ async function attachListeners(): Promise<void> {
   await PushNotifications.addListener('pushNotificationReceived', (notification: PushNotificationSchema) => {
     const data = normalizeData(notification.data as Record<string, unknown> | undefined);
     const route = resolveRiderNotificationRoute(data);
-    currentForegroundHandler?.({
-      title: notification.title || 'Delivery Alert',
-      body: notification.body || '',
-      route,
-      data,
-    });
+    void LocalNotifications.schedule({
+      notifications: [
+        {
+          id: Math.floor(Date.now() % 2147483000),
+          title: notification.title || 'Delivery Alert',
+          body: notification.body || '',
+          channelId: CHANNEL_ID,
+          sound: 'default',
+          extra: { ...data, route },
+        },
+      ],
+    }).catch(() => {});
+  });
+
+  await LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
+    const data = normalizeData(action.notification.extra as Record<string, unknown> | undefined);
+    const route = resolveRiderNotificationRoute(data);
+    currentNavigateHandler?.(route);
   });
 
   await PushNotifications.addListener('pushNotificationActionPerformed', (action: ActionPerformed) => {
@@ -150,7 +162,7 @@ export function setPushHandlers(opts: {
   onForegroundNotification: (n: IncomingPushPayload) => void;
   onNavigate: (route: string) => void;
 }): void {
-  currentForegroundHandler = opts.onForegroundNotification;
+  void opts.onForegroundNotification;
   currentNavigateHandler = opts.onNavigate;
 }
 
