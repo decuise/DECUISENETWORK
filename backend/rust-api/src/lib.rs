@@ -317,3 +317,9 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         }
     }
 }
+
+/// Daily scheduled job (03:00 UTC) that deletes notifications older than 7 days.
+#[event(scheduled)]
+pub async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    notifications::service::cleanup_old_notifications(&env).await;
+}

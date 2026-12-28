@@ -13,6 +13,9 @@ command = "worker-build --release --no-opt"
 [observability]
 enabled = true
 
+[triggers]
+crons = ["0 3 * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "decuise-db"

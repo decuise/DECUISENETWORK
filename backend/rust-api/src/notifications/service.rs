@@ -289,6 +289,31 @@ pub async fn resolve_rider_user_id(env: &Env, rider_id: &str) -> Option<String> 
     if uid.is_empty() { None } else { Some(uid) }
 }
 
+/// Deletes notifications and outbox rows older than 7 days from D1.
+/// Uses UTC ISO-8601 format (`%Y-%m-%dT%H:%M:%SZ`) to match `now_utc()`.
+pub async fn cleanup_old_notifications(env: &Env) {
+    let Ok(db) = get_d1(env) else {
+        return;
+    };
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(7))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    if let Ok(stmt) = db
+        .prepare("DELETE FROM notifications WHERE created_at < ?1")
+        .bind(&[cutoff.clone().into()])
+    {
+        let _ = stmt.run().await;
+    }
+
+    if let Ok(stmt) = db
+        .prepare("DELETE FROM notification_outbox WHERE created_at < ?1")
+        .bind(&[cutoff.into()])
+    {
+        let _ = stmt.run().await;
+    }
+}
+
 /// Suppresses unused import warning in builds without `AppType` direct calls.
 #[allow(dead_code)]
 fn _app_type_marker(_: AppType) {}
