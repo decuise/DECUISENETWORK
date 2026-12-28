@@ -39,7 +39,7 @@ const OFFER_TTL_SECONDS: i64 = 15;
 /// PREPARING/READY_FOR_PICKUP order to exactly one ONLINE rider at a time.
 /// The partial unique index `idx_one_active_assignment_per_order` guarantees
 /// no two riders can ever hold an active OFFERED/ACCEPTED row for the same order.
-async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
+async fn dispatch_pending_orders(env: &Env, db: &D1Database) -> Result<()> {
     let now = now_utc();
 
     // 1. Expire any OFFERED rows whose 15s window has elapsed
@@ -96,7 +96,7 @@ async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
     // 4. Find unassigned dispatchable orders with NO active OFFERED or ACCEPTED row
     let pending_orders = db
         .prepare(
-            "SELECT o.id, o.delivery_fee_minor
+            "SELECT o.id, o.order_number, o.delivery_fee_minor
              FROM orders o
              WHERE o.status IN ('PREPARING', 'READY_FOR_PICKUP')
                AND o.rider_id IS NULL
@@ -123,6 +123,7 @@ async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
         if order_id.is_empty() {
             continue;
         }
+        let order_number = val_str(ord.get("order_number"));
         let fee = val_i64(ord.get("delivery_fee_minor"));
 
         // Find each rider's most recent attempt timestamp for this order
@@ -199,21 +200,43 @@ async fn dispatch_pending_orders(db: &D1Database) -> Result<()> {
         if let Some(rider_id) = target_rider {
             let assign_id = new_id("asg");
             // Ignore conflict if another concurrent poll just created an OFFERED row
-            let _ = db
+            let ins = db
                 .prepare(
                     "INSERT INTO rider_assignments (id, order_id, rider_id, status, delivery_fee_minor, offered_at, expires_at)
                      VALUES (?1, ?2, ?3, 'OFFERED', ?4, ?5, ?6)",
                 )
                 .bind(&[
-                    assign_id.into(),
-                    order_id.into(),
-                    rider_id.into(),
+                    assign_id.clone().into(),
+                    order_id.clone().into(),
+                    rider_id.clone().into(),
                     d1_int(fee).into(),
                     now.clone().into(),
                     expires.clone().into(),
                 ])?
                 .run()
                 .await;
+
+            if ins.is_ok() {
+                if let Some(rider_user_id) =
+                    crate::notifications::service::resolve_rider_user_id(env, &rider_id).await
+                {
+                    let display_num = if order_number.is_empty() {
+                        order_id.clone()
+                    } else {
+                        order_number.clone()
+                    };
+                    crate::notifications::dispatch_event(
+                        env,
+                        &rider_user_id,
+                        &crate::notifications::NotificationEvent::RiderDeliveryAssigned {
+                            order_id: order_id.clone(),
+                            order_number: display_num,
+                        },
+                        &format!("rider_offer:{assign_id}"),
+                    )
+                    .await;
+                }
+            }
         }
     }
 
@@ -233,7 +256,7 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
     };
 
     let db = get_d1(env)?;
-    let _ = dispatch_pending_orders(&db).await;
+    let _ = dispatch_pending_orders(env, &db).await;
 
     let rider = db
         .prepare("SELECT * FROM riders WHERE id = ?1 LIMIT 1")
@@ -473,18 +496,42 @@ pub async fn accept_delivery(req: Request, env: &Env, order_id: &str) -> Result<
     .await?;
 
     let rest_id_for_evt = val_str(order_row.get("restaurant_id"));
+    let cust_id_for_evt = val_str(order_row.get("customer_id"));
     let event = RealtimeEvent {
         event_type: "RIDER_ASSIGNMENT_UPDATED".to_string(),
         order_id: Some(order_id.to_string()),
         restaurant_id: Some(rest_id_for_evt.clone()),
-        rider_id: Some(rider_id),
-        customer_id: Some(val_str(order_row.get("customer_id"))),
+        rider_id: Some(rider_id.clone()),
+        customer_id: Some(cust_id_for_evt.clone()),
         payload: serde_json::json!({ "status": "RIDER_ASSIGNED" }),
         timestamp: now,
     };
     publish_event(env, &format!("order:{order_id}"), event.clone()).await;
     if !rest_id_for_evt.is_empty() {
         publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
+    }
+
+    crate::notifications::dispatch_event(
+        env,
+        &cust_id_for_evt,
+        &crate::notifications::NotificationEvent::CustomerRiderAssigned {
+            order_id: order_id.to_string(),
+            order_number: order_id.to_string(),
+        },
+        &format!("order:{order_id}:rider_assigned:customer"),
+    )
+    .await;
+    if !rest_id_for_evt.is_empty() {
+        crate::notifications::dispatch_to_restaurant(
+            env,
+            &rest_id_for_evt,
+            &crate::notifications::NotificationEvent::PartnerRiderAssigned {
+                order_id: order_id.to_string(),
+                order_number: order_id.to_string(),
+            },
+            &format!("order:{order_id}:rider_assigned:partner"),
+        )
+        .await;
     }
 
     json_ok(serde_json::json!({ "assignment_id": assign_id, "order_id": order_id, "status": "RIDER_ASSIGNED" }), 200)
@@ -516,7 +563,7 @@ pub async fn reject_delivery(req: Request, env: &Env, order_id: &str) -> Result<
     .await?;
 
     // Immediately rotate this order to the next available ONLINE rider
-    let _ = dispatch_pending_orders(&db).await;
+    let _ = dispatch_pending_orders(env, &db).await;
 
     json_ok(serde_json::json!({ "order_id": order_id, "status": "REJECTED" }), 200)
 }
@@ -580,7 +627,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
         "INSERT INTO order_status_history (id, order_id, from_status, to_status, changed_by_user_id, changed_by_role, note, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'Rider updated delivery status', ?6)"
     )
-    .bind(&[hist_id.into(), order_id.into(), current.as_str().into(), target.as_str().into(), user.id.into(), now.clone().into()])?
+    .bind(&[hist_id.into(), order_id.into(), current.as_str().into(), target.as_str().into(), user.id.clone().into(), now.clone().into()])?
     .run()
     .await?;
 
@@ -674,18 +721,80 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
     }
 
     let rest_id_for_evt = val_str(order_row.get("restaurant_id"));
+    let cust_id_for_evt = val_str(order_row.get("customer_id"));
     let event = RealtimeEvent {
         event_type: "ORDER_STATUS_UPDATED".to_string(),
         order_id: Some(order_id.to_string()),
         restaurant_id: Some(rest_id_for_evt.clone()),
         rider_id: Some(rider_id),
-        customer_id: Some(val_str(order_row.get("customer_id"))),
+        customer_id: Some(cust_id_for_evt.clone()),
         payload: serde_json::json!({ "status": target.as_str() }),
         timestamp: now,
     };
     publish_event(env, &format!("order:{order_id}"), event.clone()).await;
     if !rest_id_for_evt.is_empty() {
         publish_event(env, &format!("restaurant:{rest_id_for_evt}"), event).await;
+    }
+
+    match target {
+        OrderStatus::PickedUp => {
+            crate::notifications::dispatch_event(
+                env,
+                &cust_id_for_evt,
+                &crate::notifications::NotificationEvent::CustomerOrderPickedUp {
+                    order_id: order_id.to_string(),
+                    order_number: order_id.to_string(),
+                },
+                &format!("order:{order_id}:picked_up:customer"),
+            )
+            .await;
+            if !rest_id_for_evt.is_empty() {
+                crate::notifications::dispatch_to_restaurant(
+                    env,
+                    &rest_id_for_evt,
+                    &crate::notifications::NotificationEvent::PartnerOrderPickedUp {
+                        order_id: order_id.to_string(),
+                        order_number: order_id.to_string(),
+                    },
+                    &format!("order:{order_id}:picked_up:partner"),
+                )
+                .await;
+            }
+        }
+        OrderStatus::OutForDelivery => {
+            crate::notifications::dispatch_event(
+                env,
+                &cust_id_for_evt,
+                &crate::notifications::NotificationEvent::CustomerRiderApproaching {
+                    order_id: order_id.to_string(),
+                    order_number: order_id.to_string(),
+                },
+                &format!("order:{order_id}:out_for_delivery:customer"),
+            )
+            .await;
+        }
+        OrderStatus::Delivered => {
+            crate::notifications::dispatch_event(
+                env,
+                &cust_id_for_evt,
+                &crate::notifications::NotificationEvent::CustomerOrderDelivered {
+                    order_id: order_id.to_string(),
+                    order_number: order_id.to_string(),
+                },
+                &format!("order:{order_id}:delivered:customer"),
+            )
+            .await;
+            crate::notifications::dispatch_event(
+                env,
+                &user.id,
+                &crate::notifications::NotificationEvent::RiderEarningsCredited {
+                    reference_id: order_id.to_string(),
+                },
+                &format!("order:{order_id}:earnings_credited:rider"),
+            )
+            .await;
+        }
+        _ => {}
     }
 
     json_ok(serde_json::json!({ "order_id": order_id, "status": target.as_str() }), 200)

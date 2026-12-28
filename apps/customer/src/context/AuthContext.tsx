@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { User } from '@decuise/shared-types';
 import { DecuiseApiError } from '@decuise/api-client';
 import { apiClient, firebaseService } from '../lib/env';
+import { unregisterCustomerPushToken } from '../lib/pushNotifications';
 
 interface AuthContextValue {
   user: User | null;
@@ -126,6 +127,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    await unregisterCustomerPushToken();
     if (firebaseService.isConfigured) {
       await firebaseService.logout();
     }

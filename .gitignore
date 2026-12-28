@@ -31,3 +31,12 @@ Thumbs.db
 *.jks
 *.keystore
 keystore.properties
+
+# Firebase Admin / private service-account credentials (NEVER commit)
+# Note: Android client google-services.json files are kept for Gradle builds.
+service-account*.json
+*firebase-adminsdk*.json
+*service_account*.json
+*-private-key*.pem
+*.p12
+*.key

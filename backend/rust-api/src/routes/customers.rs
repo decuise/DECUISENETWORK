@@ -1,4 +1,5 @@
 use crate::auth::authenticate_request;
+use crate::domain::models::UserRole;
 use crate::utils::{d1_int, get_d1, json_err, json_ok, new_id, now_utc, val_bool, val_i64, val_str};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -385,4 +386,253 @@ pub async fn list_my_support_tickets(req: Request, env: &Env) -> Result<Response
         .all()
         .await?;
     json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+}
+
+#[derive(Deserialize)]
+pub struct RegisterDeviceTokenReq {
+    pub app_type: String, // "customer" | "restaurant" | "rider"
+    pub fcm_token: String,
+    pub platform: Option<String>,
+    pub device_id: Option<String>,
+    pub app_version: Option<String>,
+    pub permission_status: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UnregisterDeviceTokenReq {
+    pub fcm_token: String,
+}
+
+/// Registers or refreshes an authenticated user's FCM device token.
+/// Retry-safe: upserting by unique `fcm_token` avoids duplicate active tokens and
+/// cleanly reassigns ownership if a different user signs in on the same device.
+pub async fn register_device_token(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let body: RegisterDeviceTokenReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid device registration payload"),
+    };
+
+    let Some(app_enum) = crate::notifications::AppType::from_str_strict(&body.app_type) else {
+        return json_err(400, "VALIDATION_ERROR", "app_type must be customer, restaurant, or rider");
+    };
+    if !crate::notifications::role_matches_app_type(&user.role, app_enum) {
+        return json_err(403, "ROLE_APP_MISMATCH", "Authenticated role cannot register tokens for this app_type");
+    }
+    let app_type = app_enum.as_str().to_string();
+
+    let token = body.fcm_token.trim().to_string();
+    if token.len() < 20 || token.len() > 4096 {
+        return json_err(400, "VALIDATION_ERROR", "Invalid FCM token");
+    }
+
+    let platform = body.platform.as_deref().unwrap_or("android").trim().to_lowercase();
+    if platform != "android" && platform != "ios" && platform != "web" {
+        return json_err(400, "VALIDATION_ERROR", "platform must be android, ios, or web");
+    }
+
+    let perm = body.permission_status.as_deref().unwrap_or("granted").trim().to_lowercase();
+    let permission_status = match perm.as_str() {
+        "granted" | "denied" | "prompt" | "prompt-with-rationale" => perm,
+        _ => "granted".to_string(),
+    };
+
+    let db = get_d1(env)?;
+    let id = new_id("dev");
+    let now = now_utc();
+
+    db.prepare(
+        "INSERT INTO device_tokens (id, user_id, app_type, fcm_token, platform, device_id, app_version, permission_status, is_active, last_seen_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?9, ?9)
+         ON CONFLICT(fcm_token) DO UPDATE SET
+           user_id = excluded.user_id,
+           app_type = excluded.app_type,
+           platform = excluded.platform,
+           device_id = COALESCE(excluded.device_id, device_tokens.device_id),
+           app_version = COALESCE(excluded.app_version, device_tokens.app_version),
+           permission_status = excluded.permission_status,
+           is_active = 1,
+           last_seen_at = excluded.last_seen_at,
+           updated_at = excluded.updated_at"
+    )
+    .bind(&[
+        id.clone().into(),
+        user.id.into(),
+        app_type.clone().into(),
+        token.into(),
+        platform.clone().into(),
+        crate::utils::d1_opt_str(body.device_id.as_deref()),
+        crate::utils::d1_opt_str(body.app_version.as_deref()),
+        permission_status.into(),
+        now.into(),
+    ])?
+    .run()
+    .await?;
+
+    json_ok(
+        serde_json::json!({
+            "registered": true,
+            "app_type": app_type,
+            "platform": platform
+        }),
+        200,
+    )
+}
+
+/// Deactivates a device token owned by the authenticated user (e.g. on logout).
+/// Strictly scoped by `user_id` so one user cannot unregister another user's token.
+pub async fn unregister_device_token(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let body: UnregisterDeviceTokenReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid device unregister payload"),
+    };
+    let token = body.fcm_token.trim().to_string();
+    if token.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "fcm_token is required");
+    }
+
+    let db = get_d1(env)?;
+    db.prepare(
+        "UPDATE device_tokens SET is_active = 0, updated_at = ?1 WHERE fcm_token = ?2 AND user_id = ?3"
+    )
+    .bind(&[now_utc().into(), token.into(), user.id.into()])?
+    .run()
+    .await?;
+
+    json_ok(serde_json::json!({ "unregistered": true }), 200)
+}
+
+/// Lists active registered devices belonging to the authenticated user.
+pub async fn list_my_device_tokens(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let db = get_d1(env)?;
+    let res = db
+        .prepare(
+            "SELECT id, app_type, platform, device_id, app_version, permission_status, is_active, last_seen_at, created_at, updated_at
+             FROM device_tokens
+             WHERE user_id = ?1 AND is_active = 1
+             ORDER BY updated_at DESC"
+        )
+        .bind(&[user.id.into()])?
+        .all()
+        .await?;
+    json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+}
+
+#[derive(Deserialize)]
+pub struct UpdateNotificationPrefReq {
+    pub app_type: String,
+    pub category: String,
+    pub push_enabled: bool,
+}
+
+fn default_categories_for_app(app_type: crate::notifications::AppType) -> &'static [&'static str] {
+    match app_type {
+        crate::notifications::AppType::Customer => &["ORDER", "DELIVERY", "PAYMENT", "PROMO"],
+        crate::notifications::AppType::Restaurant => &["NEW_ORDERS", "ORDER_UPDATES", "FINANCE", "OPERATIONAL"],
+        crate::notifications::AppType::Rider => &["ASSIGNMENTS", "DELIVERY_UPDATES", "EARNINGS", "OPERATIONAL"],
+    }
+}
+
+pub async fn get_notification_preferences(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let app_type = match user.role {
+        UserRole::Customer => crate::notifications::AppType::Customer,
+        UserRole::RestaurantOwner | UserRole::RestaurantStaff => crate::notifications::AppType::Restaurant,
+        UserRole::Rider => crate::notifications::AppType::Rider,
+        _ => crate::notifications::AppType::Customer,
+    };
+
+    let db = get_d1(env)?;
+    let rows = db
+        .prepare("SELECT category, push_enabled FROM notification_preferences WHERE user_id = ?1 AND app_type = ?2")
+        .bind(&[user.id.into(), app_type.as_str().into()])?
+        .all()
+        .await
+        .ok()
+        .and_then(|r| r.results::<HashMap<String, serde_json::Value>>().ok())
+        .unwrap_or_default();
+
+    let mut map: HashMap<String, bool> = HashMap::new();
+    for cat in default_categories_for_app(app_type) {
+        map.insert((*cat).to_string(), true);
+    }
+    for row in rows {
+        let cat = val_str(row.get("category")).to_uppercase();
+        if !cat.is_empty() {
+            map.insert(cat, val_bool(row.get("push_enabled")));
+        }
+    }
+
+    json_ok(
+        serde_json::json!({
+            "app_type": app_type.as_str(),
+            "preferences": map
+        }),
+        200,
+    )
+}
+
+pub async fn update_notification_preferences(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    let body: UpdateNotificationPrefReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid preference payload"),
+    };
+    let Some(app_type) = crate::notifications::AppType::from_str_strict(&body.app_type) else {
+        return json_err(400, "VALIDATION_ERROR", "Invalid app_type");
+    };
+    if !crate::notifications::role_matches_app_type(&user.role, app_type) {
+        return json_err(403, "ROLE_APP_MISMATCH", "Cannot update preferences for another app role");
+    }
+    let category = body.category.trim().to_uppercase();
+    if !default_categories_for_app(app_type).contains(&category.as_str()) {
+        return json_err(400, "VALIDATION_ERROR", "Unsupported notification category");
+    }
+
+    let db = get_d1(env)?;
+    let id = new_id("nprf");
+    let now = now_utc();
+    db.prepare(
+        "INSERT INTO notification_preferences (id, user_id, app_type, category, push_enabled, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(user_id, app_type, category) DO UPDATE SET
+           push_enabled = excluded.push_enabled,
+           updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        id.into(),
+        user.id.into(),
+        app_type.as_str().into(),
+        category.clone().into(),
+        d1_int(if body.push_enabled { 1 } else { 0 }).into(),
+        now.into(),
+    ])?
+    .run()
+    .await?;
+
+    json_ok(
+        serde_json::json!({
+            "app_type": app_type.as_str(),
+            "category": category,
+            "push_enabled": body.push_enabled
+        }),
+        200,
+    )
 }

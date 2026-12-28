@@ -1,0 +1,97 @@
+{
+  "project_info": {
+    "project_number": "156174497924",
+    "project_id": "decuise-food-2026",
+    "storage_bucket": "decuise-food-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:156174497924:android:0d10e3a3a5a677a287ead1",
+        "android_client_info": {
+          "package_name": "com.decuise.customer"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAulCR0Jm6PcifaelEm_ApQSgyfiWdfaWI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:156174497924:android:deb53cef4a10105d87ead1",
+        "android_client_info": {
+          "package_name": "com.decuise.partner"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAulCR0Jm6PcifaelEm_ApQSgyfiWdfaWI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:156174497924:android:c51d2ef736eb99f987ead1",
+        "android_client_info": {
+          "package_name": "com.decuise.rider"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAulCR0Jm6PcifaelEm_ApQSgyfiWdfaWI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

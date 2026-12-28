@@ -565,6 +565,7 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
         .await?;
     }
 
+    let customer_uid = user.id.clone();
     let event = RealtimeEvent {
         event_type: "ORDER_CREATED".to_string(),
         order_id: Some(order_id.clone()),
@@ -576,6 +577,28 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     };
     publish_event(env, &format!("restaurant:{}", body.restaurant_id), event.clone()).await;
     publish_event(env, "admin:live", event).await;
+
+    // Event-driven notifications (persisted in-app + FCM push if configured)
+    crate::notifications::dispatch_event(
+        env,
+        &customer_uid,
+        &crate::notifications::NotificationEvent::CustomerOrderPlaced {
+            order_id: order_id.clone(),
+            order_number: order_number.clone(),
+        },
+        &format!("order:{order_id}:placed:customer"),
+    )
+    .await;
+    crate::notifications::dispatch_to_restaurant(
+        env,
+        &body.restaurant_id,
+        &crate::notifications::NotificationEvent::PartnerNewOrder {
+            order_id: order_id.clone(),
+            order_number: order_number.clone(),
+        },
+        &format!("order:{order_id}:placed:partner"),
+    )
+    .await;
 
     json_ok(
         serde_json::json!({
@@ -818,16 +841,40 @@ pub async fn cancel_order(mut req: Request, env: &Env, order_id: &str) -> Result
     .run()
     .await?;
 
+    let cancel_rest_id = val_str(order_row.get("restaurant_id"));
+    let cancel_cust_id = val_str(order_row.get("customer_id"));
+    let cancel_order_num = val_str(order_row.get("order_number"));
     let event = RealtimeEvent {
         event_type: "ORDER_STATUS_UPDATED".to_string(),
         order_id: Some(order_id.to_string()),
-        restaurant_id: Some(val_str(order_row.get("restaurant_id"))),
+        restaurant_id: Some(cancel_rest_id.clone()),
         rider_id: None,
-        customer_id: Some(val_str(order_row.get("customer_id"))),
+        customer_id: Some(cancel_cust_id.clone()),
         payload: serde_json::json!({ "status": "CANCELLED" }),
         timestamp: now,
     };
     publish_event(env, &format!("order:{order_id}"), event).await;
+
+    crate::notifications::dispatch_event(
+        env,
+        &cancel_cust_id,
+        &crate::notifications::NotificationEvent::CustomerOrderCancelled {
+            order_id: order_id.to_string(),
+            order_number: cancel_order_num.clone(),
+        },
+        &format!("order:{order_id}:cancelled:customer"),
+    )
+    .await;
+    crate::notifications::dispatch_to_restaurant(
+        env,
+        &cancel_rest_id,
+        &crate::notifications::NotificationEvent::PartnerOrderCancelled {
+            order_id: order_id.to_string(),
+            order_number: cancel_order_num,
+        },
+        &format!("order:{order_id}:cancelled:partner"),
+    )
+    .await;
 
     json_ok(serde_json::json!({ "order_id": order_id, "status": "CANCELLED" }), 200)
 }

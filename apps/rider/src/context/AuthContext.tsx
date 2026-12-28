@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User } from '@decuise/shared-types';
 import { apiClient, firebaseService, getRiderToken, setRiderToken } from '../lib/env';
+import { unregisterRiderPushToken } from '../lib/pushNotifications';
 
 const RIDER_USER_KEY = 'decuise_rider_user';
 
@@ -117,6 +118,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    await unregisterRiderPushToken();
     setRiderToken(null);
     storeUser(null);
     await apiClient.post('/api/v1/auth/logout-session', {}).catch(() => {});

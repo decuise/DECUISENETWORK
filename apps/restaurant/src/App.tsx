@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PartnerShell } from './components/PartnerShell';
+import { PushNotificationBridge } from './components/PushNotificationBridge';
 import {
   PartnerCommissionPage,
   PartnerDashboardPage,
@@ -29,6 +30,7 @@ const ProtectedPartner: React.FC<{ title: string; children: React.ReactNode }> =
 export const App: React.FC = () => (
   <BrowserRouter>
     <AuthProvider>
+      <PushNotificationBridge />
       <Routes>
         <Route path="/login" element={<PartnerLoginPage />} />
         <Route path="/forgot-password" element={<PartnerForgotPasswordPage />} />

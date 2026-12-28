@@ -15,7 +15,7 @@ uuid = { version = "1.11", features = ["v4", "js"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 hmac = "0.12"
 sha2 = "0.10"
-rsa = { version = "0.9", default-features = false, features = ["sha2"] }
+rsa = { version = "0.9", default-features = false, features = ["sha2", "pem"] }
 hex = "0.4"
 base64 = "0.22"
 

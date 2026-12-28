@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod domain;
+pub mod notifications;
 pub mod realtime;
 pub mod routes;
 pub mod utils;
@@ -56,6 +57,12 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::customers::mark_notification_read(req, &ctx.env, id).await
         })
+        .get_async("/api/v1/notifications/preferences", |req, ctx| async move { routes::customers::get_notification_preferences(req, &ctx.env).await })
+        .put_async("/api/v1/notifications/preferences", |req, ctx| async move { routes::customers::update_notification_preferences(req, &ctx.env).await })
+        .get_async("/api/v1/devices", |req, ctx| async move { routes::customers::list_my_device_tokens(req, &ctx.env).await })
+        .post_async("/api/v1/devices/register", |req, ctx| async move { routes::customers::register_device_token(req, &ctx.env).await })
+        .post_async("/api/v1/devices/unregister", |req, ctx| async move { routes::customers::unregister_device_token(req, &ctx.env).await })
+        .delete_async("/api/v1/devices/unregister", |req, ctx| async move { routes::customers::unregister_device_token(req, &ctx.env).await })
         .post_async("/api/v1/reviews", |req, ctx| async move { routes::customers::submit_review(req, &ctx.env).await })
         .get_async("/api/v1/support/tickets", |req, ctx| async move { routes::customers::list_my_support_tickets(req, &ctx.env).await })
         .post_async("/api/v1/support/tickets", |req, ctx| async move { routes::customers::create_support_ticket(req, &ctx.env).await })

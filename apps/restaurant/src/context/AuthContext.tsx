@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User } from '@decuise/shared-types';
 import { apiClient, firebaseService, setPartnerToken } from '../lib/env';
+import { unregisterPartnerPushToken } from '../lib/pushNotifications';
 
 interface AuthContextValue {
   user: User | null;
@@ -66,6 +67,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    await unregisterPartnerPushToken();
     setPartnerToken(null);
     await apiClient.post('/api/v1/auth/logout-session', {}).catch(() => {});
     if (firebaseService.isConfigured) await firebaseService.logout();

@@ -1176,6 +1176,34 @@ pub async fn assign_rider_admin(mut req: Request, env: &Env, order_id: &str) -> 
     .await?;
 
     write_audit(&db, &user.id, user.role.as_str(), "ASSIGN_RIDER_ADMIN", "ORDER", order_id, serde_json::json!({ "rider_id": body.rider_id, "assignment_id": assign_id })).await;
+
+    if let Some(rider_user_id) =
+        crate::notifications::service::resolve_rider_user_id(env, &body.rider_id).await
+    {
+        let ord_row = db
+            .prepare("SELECT order_number FROM orders WHERE id = ?1 LIMIT 1")
+            .bind(&[order_id.into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await
+            .ok()
+            .flatten();
+        let order_number = ord_row
+            .as_ref()
+            .map(|r| val_str(r.get("order_number")))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| order_id.to_string());
+        crate::notifications::dispatch_event(
+            env,
+            &rider_user_id,
+            &crate::notifications::NotificationEvent::RiderDeliveryAssigned {
+                order_id: order_id.to_string(),
+                order_number,
+            },
+            &format!("rider_admin_assign:{assign_id}"),
+        )
+        .await;
+    }
+
     json_ok(serde_json::json!({ "assignment_id": assign_id }), 201)
 }
 

@@ -422,6 +422,37 @@ pub async fn partner_update_order_status(mut req: Request, env: &Env, order_id: 
     publish_event(env, &format!("order:{order_id}"), event.clone()).await;
     publish_event(env, "admin:live", event).await;
 
+    let ord_num = val_str(order_row.get("order_number"));
+    let display_num = if ord_num.is_empty() { order_id.to_string() } else { ord_num };
+    let cust_event = match target_status {
+        OrderStatus::Confirmed => Some(crate::notifications::NotificationEvent::CustomerOrderAccepted {
+            order_id: order_id.to_string(),
+            order_number: display_num,
+        }),
+        OrderStatus::Preparing => Some(crate::notifications::NotificationEvent::CustomerOrderPreparing {
+            order_id: order_id.to_string(),
+            order_number: display_num,
+        }),
+        OrderStatus::ReadyForPickup => Some(crate::notifications::NotificationEvent::CustomerOrderReady {
+            order_id: order_id.to_string(),
+            order_number: display_num,
+        }),
+        OrderStatus::Cancelled => Some(crate::notifications::NotificationEvent::CustomerOrderRejected {
+            order_id: order_id.to_string(),
+            order_number: display_num,
+        }),
+        _ => None,
+    };
+    if let Some(ev) = cust_event {
+        crate::notifications::dispatch_event(
+            env,
+            &customer_id,
+            &ev,
+            &format!("order:{order_id}:status:{}:customer", target_status.as_str()),
+        )
+        .await;
+    }
+
     json_ok(serde_json::json!({ "order_id": order_id, "status": target_status.as_str() }), 200)
 }
 

@@ -269,6 +269,16 @@ pub async fn verify_payment(mut req: Request, env: &Env) -> Result<Response> {
         .run()
         .await?;
 
+    dispatch_payment_outcome_notifications(
+        env,
+        &db,
+        &order_id,
+        &body.payment_id,
+        next_status,
+        &format!("sandbox_verify:{}:{}", body.payment_id, next_status),
+    )
+    .await;
+
     json_ok(serde_json::json!({ "payment_id": body.payment_id, "order_id": order_id, "status": next_status }), 200)
 }
 
@@ -320,9 +330,21 @@ pub async fn payment_webhook(mut req: Request, env: &Env) -> Result<Response> {
         .run()
         .await?;
     db.prepare("UPDATE orders SET payment_status = ?1, updated_at = ?2 WHERE id = ?3")
-        .bind(&[status.into(), now.into(), order_id.into()])?
+        .bind(&[status.into(), now.into(), order_id.clone().into()])?
         .run()
         .await?;
+
+    if status != cur_status {
+        dispatch_payment_outcome_notifications(
+            env,
+            &db,
+            &order_id,
+            payment_id,
+            status,
+            &format!("webhook:{payment_id}:{status}"),
+        )
+        .await;
+    }
 
     json_ok(serde_json::json!({ "received": true }), 200)
 }
@@ -408,13 +430,23 @@ pub async fn admin_refund_payment(mut req: Request, env: &Env) -> Result<Respons
     .await?;
 
     db.prepare("UPDATE payments SET status = ?1, updated_at = ?2 WHERE id = ?3")
-        .bind(&[new_status.into(), now.clone().into(), body.payment_id.into()])?
+        .bind(&[new_status.into(), now.clone().into(), body.payment_id.clone().into()])?
         .run()
         .await?;
     db.prepare("UPDATE orders SET payment_status = ?1, updated_at = ?2 WHERE id = ?3")
-        .bind(&[new_status.into(), now.into(), order_id.into()])?
+        .bind(&[new_status.into(), now.into(), order_id.clone().into()])?
         .run()
         .await?;
+
+    dispatch_payment_outcome_notifications(
+        env,
+        &db,
+        &order_id,
+        &body.payment_id,
+        new_status,
+        &format!("refund:{refund_id}"),
+    )
+    .await;
 
     json_ok(serde_json::json!({ "refund_id": refund_id, "status": new_status }), 201)
 }
@@ -470,13 +502,19 @@ pub async fn ownpay_webhook(mut req: Request, env: &Env) -> Result<Response> {
         .unwrap_or("");
 
     let pay = db
-        .prepare("SELECT order_id FROM payments WHERE id = ?1 LIMIT 1")
+        .prepare("SELECT order_id, status FROM payments WHERE id = ?1 LIMIT 1")
         .bind(&[payment_id.into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
     let Some(pay_row) = pay else {
         return json_err(404, "PAYMENT_NOT_FOUND", "Payment not found");
     };
+    let cur_status = val_str(pay_row.get("status"));
+    if matches!(cur_status.as_str(), "PAID" | "REFUNDED" | "PARTIALLY_REFUNDED")
+        && (mapped_status == "FAILED" || mapped_status == "PENDING")
+    {
+        return json_ok(serde_json::json!({ "received": true, "ignored": "terminal_or_paid" }), 200);
+    }
     let order_id = val_str(pay_row.get("order_id"));
     let now = now_utc();
 
@@ -485,9 +523,21 @@ pub async fn ownpay_webhook(mut req: Request, env: &Env) -> Result<Response> {
         .run()
         .await?;
     db.prepare("UPDATE orders SET payment_status = ?1, updated_at = ?2 WHERE id = ?3")
-        .bind(&[mapped_status.into(), now.into(), order_id.into()])?
+        .bind(&[mapped_status.into(), now.into(), order_id.clone().into()])?
         .run()
         .await?;
+
+    if mapped_status != cur_status {
+        dispatch_payment_outcome_notifications(
+            env,
+            &db,
+            &order_id,
+            payment_id,
+            mapped_status,
+            &format!("ownpay_webhook:{payment_id}:{mapped_status}"),
+        )
+        .await;
+    }
 
     json_ok(serde_json::json!({ "received": true, "status": mapped_status }), 200)
 }
@@ -572,6 +622,16 @@ pub async fn admin_verify_payment(mut req: Request, env: &Env, payment_id: &str)
     )
     .await;
 
+    dispatch_payment_outcome_notifications(
+        env,
+        &db,
+        &order_id,
+        payment_id,
+        next_status,
+        &format!("admin_verify:{payment_id}:{next_status}"),
+    )
+    .await;
+
     json_ok(serde_json::json!({ "payment_id": payment_id, "status": next_status }), 200)
 }
 
@@ -606,5 +666,103 @@ pub async fn admin_test_ownpay(req: Request, env: &Env) -> Result<Response> {
             }
         }
         Err(e) => json_err(502, "OWNPAY_UNREACHABLE", &format!("Failed to reach OwnPay: {e}")),
+    }
+}
+
+/// Dispatches privacy-safe payment and refund notifications after a verified DB state update.
+/// Never fails or rolls back the calling payment/refund operation.
+async fn dispatch_payment_outcome_notifications(
+    env: &Env,
+    db: &D1Database,
+    order_id: &str,
+    _payment_id: &str,
+    status: &str,
+    idempotency_scope: &str,
+) {
+    if !crate::notifications::payload::is_valid_identifier(order_id) {
+        return;
+    }
+    let ord_row = db
+        .prepare("SELECT order_number, customer_id, restaurant_id FROM orders WHERE id = ?1 LIMIT 1")
+        .bind(&[order_id.into()])
+        .ok()
+        .map(|s| s);
+    let Some(stmt) = ord_row else {
+        return;
+    };
+    let Ok(Some(row)) = stmt
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+    else {
+        return;
+    };
+
+    let customer_id = val_str(row.get("customer_id"));
+    let restaurant_id = val_str(row.get("restaurant_id"));
+    let order_number = {
+        let n = val_str(row.get("order_number"));
+        if n.is_empty() {
+            order_id.to_string()
+        } else {
+            n
+        }
+    };
+
+    match status {
+        "PAID" => {
+            if !customer_id.is_empty() {
+                crate::notifications::dispatch_event(
+                    env,
+                    &customer_id,
+                    &crate::notifications::NotificationEvent::CustomerPaymentSucceeded {
+                        order_id: order_id.to_string(),
+                        order_number,
+                    },
+                    &format!("{idempotency_scope}:customer"),
+                )
+                .await;
+            }
+        }
+        "FAILED" => {
+            if !customer_id.is_empty() {
+                crate::notifications::dispatch_event(
+                    env,
+                    &customer_id,
+                    &crate::notifications::NotificationEvent::CustomerPaymentFailed {
+                        order_id: order_id.to_string(),
+                        order_number,
+                    },
+                    &format!("{idempotency_scope}:customer"),
+                )
+                .await;
+            }
+        }
+        "REFUNDED" | "PARTIALLY_REFUNDED" => {
+            if !customer_id.is_empty() {
+                crate::notifications::dispatch_event(
+                    env,
+                    &customer_id,
+                    &crate::notifications::NotificationEvent::CustomerRefundCompleted {
+                        order_id: order_id.to_string(),
+                        order_number: order_number.clone(),
+                    },
+                    &format!("{idempotency_scope}:customer"),
+                )
+                .await;
+            }
+            if !restaurant_id.is_empty() {
+                crate::notifications::dispatch_to_restaurant(
+                    env,
+                    &restaurant_id,
+                    &crate::notifications::NotificationEvent::PartnerRefundOrDispute {
+                        order_id: order_id.to_string(),
+                        order_number,
+                    },
+                    &format!("{idempotency_scope}:partner"),
+                )
+                .await;
+            }
+        }
+        _ => {}
     }
 }
