@@ -409,6 +409,19 @@ pub async fn partner_update_order_status(mut req: Request, env: &Env, order_id: 
     .run()
     .await?;
 
+    if target_status == OrderStatus::Cancelled {
+        let _ = db
+            .prepare("UPDATE orders SET payment_status = 'CANCELLED', updated_at = ?1 WHERE id = ?2 AND payment_status = 'PENDING'")
+            .bind(&[now.clone().into(), order_id.into()])?
+            .run()
+            .await;
+        let _ = db
+            .prepare("UPDATE payments SET status = 'CANCELLED', updated_at = ?1 WHERE order_id = ?2 AND status = 'PENDING'")
+            .bind(&[now.clone().into(), order_id.into()])?
+            .run()
+            .await;
+    }
+
     let customer_id = val_str(order_row.get("customer_id"));
     let event = RealtimeEvent {
         event_type: "ORDER_STATUS_UPDATED".to_string(),

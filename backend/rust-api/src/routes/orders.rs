@@ -841,6 +841,18 @@ pub async fn cancel_order(mut req: Request, env: &Env, order_id: &str) -> Result
     .run()
     .await?;
 
+    // Cancel any PENDING payment tied to this cancelled order
+    let _ = db
+        .prepare("UPDATE orders SET payment_status = 'CANCELLED', updated_at = ?1 WHERE id = ?2 AND payment_status = 'PENDING'")
+        .bind(&[now.clone().into(), order_id.into()])?
+        .run()
+        .await;
+    let _ = db
+        .prepare("UPDATE payments SET status = 'CANCELLED', updated_at = ?1 WHERE order_id = ?2 AND status = 'PENDING'")
+        .bind(&[now.clone().into(), order_id.into()])?
+        .run()
+        .await;
+
     let cancel_rest_id = val_str(order_row.get("restaurant_id"));
     let cancel_cust_id = val_str(order_row.get("customer_id"));
     let cancel_order_num = val_str(order_row.get("order_number"));

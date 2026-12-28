@@ -654,10 +654,12 @@ export const OrderTrackingPage: React.FC = () => {
                 className={`px-2.5 py-0.5 rounded-full font-label text-[11px] font-semibold ${
                   order.payment_status === 'PAID'
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-surface-subtle text-muted-text border border-brand-light'
+                    : order.payment_status === 'CANCELLED' || (order.status === 'CANCELLED' && order.payment_status === 'PENDING')
+                      ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                      : 'bg-surface-subtle text-muted-text border border-brand-light'
                 }`}
               >
-                {order.payment_status}
+                {order.status === 'CANCELLED' && order.payment_status === 'PENDING' ? 'CANCELLED' : order.payment_status}
               </span>
             </div>
 

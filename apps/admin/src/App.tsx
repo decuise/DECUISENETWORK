@@ -4,10 +4,10 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminShell } from './components/AdminShell';
 import {
   AdminAssignmentsPage,
+  AdminAuditLogsPage,
   AdminCustomersPage,
   AdminDashboardPage,
   AdminFinanceAndConfigPage,
-  AdminGovernancePage,
   AdminLoginPage,
   AdminOrdersAndCustomersPage,
   AdminPricingCommissionPage,
@@ -15,6 +15,7 @@ import {
   AdminRestaurantsPage,
   AdminRidersPage,
   AdminRolesPage,
+  AdminSupportTicketsPage,
 } from './pages/AdminPages';
 import { NotificationManagementPage } from './pages/NotificationManagementPage';
 
@@ -40,7 +41,8 @@ export const App: React.FC = () => (
         <Route path="/pricing-commission" element={<ProtectedAdmin title="Pricing & Commission Algorithm"><AdminPricingCommissionPage /></ProtectedAdmin>} />
         <Route path="/finance" element={<ProtectedAdmin title="Finance & Platform Config"><AdminFinanceAndConfigPage /></ProtectedAdmin>} />
         <Route path="/refunds" element={<ProtectedAdmin title="Refunds & Reports"><AdminRefundsPage /></ProtectedAdmin>} />
-        <Route path="/support" element={<ProtectedAdmin title="Support & Audit Logs"><AdminGovernancePage /></ProtectedAdmin>} />
+        <Route path="/support" element={<ProtectedAdmin title="Support Tickets"><AdminSupportTicketsPage /></ProtectedAdmin>} />
+        <Route path="/audit" element={<ProtectedAdmin title="Audit Logs"><AdminAuditLogsPage /></ProtectedAdmin>} />
         <Route path="/roles" element={<ProtectedAdmin title="Roles & Admin Users"><AdminRolesPage /></ProtectedAdmin>} />
         <Route path="/monitoring" element={<Navigate to="/" replace />} />
         <Route path="/restaurant-applications" element={<Navigate to="/restaurants" replace />} />
@@ -48,7 +50,6 @@ export const App: React.FC = () => (
         <Route path="/settlements" element={<Navigate to="/finance" replace />} />
         <Route path="/coupons" element={<Navigate to="/finance" replace />} />
         <Route path="/settings" element={<Navigate to="/finance" replace />} />
-        <Route path="/audit" element={<Navigate to="/support" replace />} />
         <Route path="/governance" element={<Navigate to="/support" replace />} />
         <Route path="/profile" element={<Navigate to="/support" replace />} />
       </Routes>

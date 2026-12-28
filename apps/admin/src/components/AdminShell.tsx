@@ -34,7 +34,8 @@ const ADMIN_NAV_GROUPS = [
   {
     group: 'System & Support',
     items: [
-      { label: 'Support & Audit Logs', path: '/support', icon: 'support_agent' },
+      { label: 'Support Tickets', path: '/support', icon: 'support_agent' },
+      { label: 'Audit Logs', path: '/audit', icon: 'history' },
       { label: 'Roles & Admins', path: '/roles', icon: 'manage_accounts' },
     ],
   },

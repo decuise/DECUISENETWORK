@@ -356,7 +356,17 @@ pub async fn list_my_payments(req: Request, env: &Env) -> Result<Response> {
     };
     let db = get_d1(env)?;
     let res = db
-        .prepare("SELECT * FROM payments WHERE customer_id = ?1 ORDER BY created_at DESC LIMIT 50")
+        .prepare(
+            "SELECT p.id, p.order_id, p.customer_id, p.method, p.amount_minor, p.currency,
+                    CASE WHEN p.status = 'PENDING' AND o.status = 'CANCELLED' THEN 'CANCELLED' ELSE p.status END AS status,
+                    p.provider_reference, p.created_at, p.updated_at,
+                    o.order_number, o.status AS order_status
+             FROM payments p
+             LEFT JOIN orders o ON o.id = p.order_id
+             WHERE p.customer_id = ?1
+             ORDER BY p.created_at DESC
+             LIMIT 50",
+        )
         .bind(&[user.id.into()])?
         .all()
         .await?;

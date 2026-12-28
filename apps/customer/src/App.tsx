@@ -21,7 +21,7 @@ import { SearchPage } from './pages/SearchPage';
 import { CartAndCheckoutPage } from './pages/CartCheckoutPages';
 import { OrderHistoryPage, OrderTrackingPage } from './pages/OrderPages';
 import { PaymentStatusPage } from './pages/PaymentStatusPage';
-import { AddressesPage, FavouritesPage, NotificationsPage, PaymentsHistoryPage, ProfilePage, SupportPage } from './pages/AccountPages';
+import { AddressesPage, EditProfilePrivacyPage, FavouritesPage, NotificationsPage, PaymentsHistoryPage, ProfilePage, SupportPage } from './pages/AccountPages';
 import { ComingSoonPage } from './pages/ComingSoonPage';
 
 const DEV_UNLOCK_KEY = 'decuise_dev_unlocked';
@@ -136,6 +136,7 @@ export const App: React.FC = () => {
             <Route path="/notifications" element={<ProtectedRoute><CustomerShell><NotificationsPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/support" element={<ProtectedRoute><CustomerShell><SupportPage /></CustomerShell></ProtectedRoute>} />
             <Route path="/profile" element={<ProtectedRoute><CustomerShell><ProfilePage /></CustomerShell></ProtectedRoute>} />
+            <Route path="/profile/edit" element={<ProtectedRoute><CustomerShell><EditProfilePrivacyPage /></CustomerShell></ProtectedRoute>} />
           </Routes>
           </CartProvider>
         </LocationProvider>

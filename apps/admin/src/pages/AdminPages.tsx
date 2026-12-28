@@ -1436,61 +1436,203 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
   );
 };
 
-export const AdminGovernancePage: React.FC = () => {
+export const AdminSupportTicketsPage: React.FC = () => {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'RESOLVED'>('ALL');
 
   const load = async () => {
-    const [tRes, lRes] = await Promise.all([
-      apiClient.get<SupportTicket[]>('/api/v1/admin/support'),
-      apiClient.get<AuditLog[]>('/api/v1/admin/audit-logs'),
-    ]);
-    setTickets(tRes.data ?? []);
-    setLogs(lRes.data ?? []);
+    setLoading(true);
+    try {
+      const tRes = await apiClient.get<SupportTicket[]>('/api/v1/admin/support');
+      setTickets(tRes.data ?? []);
+    } finally {
+      setLoading(false);
+    }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const filtered = tickets.filter((t) => {
+    if (filter === 'ALL') return true;
+    if (filter === 'RESOLVED') return t.status === 'RESOLVED' || t.status === 'CLOSED';
+    return t.status !== 'RESOLVED' && t.status !== 'CLOSED';
+  });
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-        <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Support Tickets</h2>
-        <table className="w-full text-left font-body text-body-sm">
-          <thead><tr className="border-b border-brand-light"><th className="py-2">Subject</th><th className="py-2">Role</th><th className="py-2">Status</th><th className="py-2">Action</th></tr></thead>
-          <tbody>
-            {tickets.map((t) => (
-              <tr key={t.id} className="border-b border-brand-light">
-                <td className="py-2"><strong>{t.subject}</strong><div className="text-muted-text">{t.message}</div></td>
-                <td className="py-2">{t.user_role}</td>
-                <td className="py-2">{t.status}</td>
-                <td className="py-2">
-                  {t.status !== 'RESOLVED' && (
-                    <button type="button" onClick={() => void apiClient.put(`/api/v1/admin/support/${t.id}`, { status: 'RESOLVED', resolution_note: 'Resolved by Admin' }).then(load)} className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm">
-                      Resolve
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="bg-surface border border-brand-light rounded-2xl p-gutter-lg overflow-x-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h2 className="font-headline text-headline-sm text-brand-dark">Support Tickets</h2>
+          <p className="text-xs text-muted-text mt-0.5">Review and resolve customer, partner, and rider support requests.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {(['ALL', 'OPEN', 'RESOLVED'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setFilter(k)}
+              className={`px-3 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                filter === k
+                  ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                  : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+              }`}
+            >
+              {k}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="px-3 py-1.5 rounded-full border border-brand-light text-xs font-label text-brand-dark hover:bg-surface-subtle"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
+      <table className="w-full text-left font-body text-body-sm">
+        <thead>
+          <tr className="border-b border-brand-light text-xs font-label text-muted-text uppercase">
+            <th className="py-2.5 pr-4">Subject &amp; Message</th>
+            <th className="py-2.5 pr-4">Role</th>
+            <th className="py-2.5 pr-4">Status</th>
+            <th className="py-2.5">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.map((t) => (
+            <tr key={t.id} className="border-b border-brand-light/70 last:border-b-0">
+              <td className="py-3 pr-4">
+                <strong className="text-brand-dark">{t.subject}</strong>
+                <div className="text-xs text-muted-text mt-0.5">{t.message}</div>
+              </td>
+              <td className="py-3 pr-4 text-xs">{t.user_role}</td>
+              <td className="py-3 pr-4">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-label border ${
+                    t.status === 'RESOLVED' || t.status === 'CLOSED'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-brand-orange/10 text-brand-orange border-brand-orange/25'
+                  }`}
+                >
+                  {t.status}
+                </span>
+              </td>
+              <td className="py-3">
+                {t.status !== 'RESOLVED' && t.status !== 'CLOSED' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void apiClient
+                        .put(`/api/v1/admin/support/${t.id}`, { status: 'RESOLVED', resolution_note: 'Resolved by Admin' })
+                        .then(load)
+                    }
+                    className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:opacity-95"
+                  >
+                    Resolve
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+          {!loading && filtered.length === 0 && (
+            <tr>
+              <td colSpan={4} className="py-8 text-center text-muted-text">
+                No support tickets found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-        <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Audit Logs</h2>
-        <table className="w-full text-left font-body text-body-sm">
-          <thead><tr className="border-b border-brand-light"><th className="py-2">Action</th><th className="py-2">Entity</th><th className="py-2">Actor Role</th><th className="py-2">Timestamp</th></tr></thead>
-          <tbody>
-            {logs.map((l) => (
-              <tr key={l.id} className="border-b border-brand-light">
-                <td className="py-2 font-mono">{l.action}</td>
-                <td className="py-2">{l.entity_type} ({l.entity_id})</td>
-                <td className="py-2">{l.actor_role}</td>
-                <td className="py-2">{new Date(l.created_at).toLocaleString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+export const AdminAuditLogsPage: React.FC = () => {
+  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const lRes = await apiClient.get<AuditLog[]>('/api/v1/admin/audit-logs');
+      setLogs(lRes.data ?? []);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? logs.filter(
+        (l) =>
+          l.action.toLowerCase().includes(q) ||
+          l.entity_type.toLowerCase().includes(q) ||
+          l.entity_id.toLowerCase().includes(q) ||
+          l.actor_role.toLowerCase().includes(q)
+      )
+    : logs;
+
+  return (
+    <div className="bg-surface border border-brand-light rounded-2xl p-gutter-lg overflow-x-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h2 className="font-headline text-headline-sm text-brand-dark">Audit Logs</h2>
+          <p className="text-xs text-muted-text mt-0.5">Complete security and admin action history across DECuise.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter action, entity, role..."
+            className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark focus:outline-none focus:border-brand-orange"
+          />
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="px-3 py-1.5 rounded-full border border-brand-light text-xs font-label text-brand-dark hover:bg-surface-subtle"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
+      <table className="w-full text-left font-body text-body-sm">
+        <thead>
+          <tr className="border-b border-brand-light text-xs font-label text-muted-text uppercase">
+            <th className="py-2.5 pr-4">Action</th>
+            <th className="py-2.5 pr-4">Entity</th>
+            <th className="py-2.5 pr-4">Actor Role</th>
+            <th className="py-2.5">Timestamp</th>
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.map((l) => (
+            <tr key={l.id} className="border-b border-brand-light/70 last:border-b-0">
+              <td className="py-3 pr-4 font-mono text-xs text-brand-dark">{l.action}</td>
+              <td className="py-3 pr-4 text-xs">
+                {l.entity_type} ({l.entity_id})
+              </td>
+              <td className="py-3 pr-4 text-xs">{l.actor_role}</td>
+              <td className="py-3 text-xs text-muted-text whitespace-nowrap">
+                {new Date(l.created_at).toLocaleString()}
+              </td>
+            </tr>
+          ))}
+          {!loading && filtered.length === 0 && (
+            <tr>
+              <td colSpan={4} className="py-8 text-center text-muted-text">
+                No audit logs found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   );
 };

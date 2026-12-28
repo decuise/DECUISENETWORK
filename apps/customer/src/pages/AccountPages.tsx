@@ -8,22 +8,10 @@ import { DetectedLocation, useLocationContext } from '../context/LocationContext
 import { AddressPickerMap } from '../components/OsmMap';
 
 export const ProfilePage: React.FC = () => {
-  const { user, logout, refreshUser } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [fullName, setFullName] = useState(user?.full_name || '');
-  const [phone, setPhone] = useState(user?.phone || '');
-  const [marketing, setMarketing] = useState(false);
-  const [dataSharing, setDataSharing] = useState(false);
-  const [saved, setSaved] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
-
-  useEffect(() => {
-    setFullName(user?.full_name || '');
-    setPhone(user?.phone || '');
-  }, [user]);
 
   useEffect(() => {
     if (!user) {
@@ -44,28 +32,6 @@ export const ProfilePage: React.FC = () => {
   );
   const pastOrders = orders.filter((o) => !activeOrders.includes(o));
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setSaved('');
-    try {
-      await apiClient.put('/api/v1/auth/profile', {
-        full_name: fullName.trim(),
-        phone: phone.trim(),
-        marketing_opt_in: marketing,
-        data_sharing_opt_in: dataSharing,
-      });
-      await refreshUser();
-      setSaved('Profile updated successfully.');
-      setTimeout(() => {
-        setEditOpen(false);
-        setSaved('');
-      }, 600);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const quickActions = [
     { label: 'Saved Address', icon: 'location_on', to: '/addresses' },
     { label: 'Payment Modes', icon: 'credit_card', to: '/payments' },
@@ -74,7 +40,7 @@ export const ProfilePage: React.FC = () => {
   ];
 
   const menuItems = [
-    { label: 'Edit Profile & Privacy', icon: 'person', action: () => setEditOpen(true) },
+    { label: 'Edit Profile & Privacy', icon: 'person', action: () => navigate('/profile/edit') },
     { label: 'Favourites', icon: 'favorite', action: () => navigate('/favourites') },
     { label: 'Saved Addresses', icon: 'home', action: () => navigate('/addresses') },
     { label: 'Payments & Refunds', icon: 'account_balance_wallet', action: () => navigate('/payments') },
@@ -110,7 +76,7 @@ export const ProfilePage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setEditOpen(true)}
+                onClick={() => navigate('/profile/edit')}
                 aria-label="Edit profile"
                 className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-brand-white transition-colors"
               >
@@ -313,87 +279,318 @@ export const ProfilePage: React.FC = () => {
           </p>
         </div>
       </div>
+    </div>
+  );
+};
 
-      {/* Edit Profile & Privacy Modal */}
-      {editOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-brand-dark/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setEditOpen(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="w-full sm:max-w-md bg-brand-white rounded-t-3xl sm:rounded-2xl p-6 flex flex-col gap-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+interface ToggleRowProps {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+}
+
+const PrivacyToggleRow: React.FC<ToggleRowProps> = ({ title, description, checked, onChange, disabled }) => (
+  <div className="flex items-start justify-between gap-4 py-3.5 border-b border-brand-light/70 last:border-b-0">
+    <div className="min-w-0">
+      <div className="font-label text-label-md text-brand-dark">{title}</div>
+      <div className="font-body text-xs text-muted-text mt-0.5 leading-relaxed">{description}</div>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={title}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none disabled:opacity-50 ${
+        checked ? 'bg-brand-orange' : 'bg-brand-light'
+      }`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-5' : 'translate-x-0'
+        }`}
+      />
+    </button>
+  </div>
+);
+
+export const EditProfilePrivacyPage: React.FC = () => {
+  const { user, refreshUser } = useAuth();
+  const navigate = useNavigate();
+
+  const [fullName, setFullName] = useState(user?.full_name || '');
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [marketing, setMarketing] = useState(true);
+  const [orderPush, setOrderPush] = useState(true);
+  const [paymentPush, setPaymentPush] = useState(true);
+  const [dataSharing, setDataSharing] = useState(false);
+
+  const [saving, setSaving] = useState(false);
+  const [loadingPrefs, setLoadingPrefs] = useState(true);
+  const [savedMsg, setSavedMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    setFullName(user?.full_name || '');
+    setPhone(user?.phone || '');
+  }, [user]);
+
+  useEffect(() => {
+    apiClient
+      .get<{ app_type: string; preferences: Record<string, boolean> }>('/api/v1/notifications/preferences')
+      .then((res) => {
+        const prefs = res.data?.preferences;
+        if (!prefs) return;
+        if (typeof prefs.ORDER === 'boolean') setOrderPush(prefs.ORDER);
+        if (typeof prefs.PAYMENT === 'boolean') setPaymentPush(prefs.PAYMENT);
+        if (typeof prefs.PROMO === 'boolean') setMarketing(prefs.PROMO);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingPrefs(false));
+  }, []);
+
+  const updatePushPref = async (category: 'ORDER' | 'DELIVERY' | 'PAYMENT' | 'PROMO', enabled: boolean) => {
+    try {
+      await apiClient.put('/api/v1/notifications/preferences', {
+        app_type: 'customer',
+        category,
+        push_enabled: enabled,
+      });
+    } catch {
+      // keep UI responsive; profile save will report any real error
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setSavedMsg('');
+    setErrorMsg('');
+
+    try {
+      await apiClient.put('/api/v1/auth/profile', {
+        full_name: fullName.trim(),
+        phone: phone.trim(),
+        marketing_opt_in: marketing,
+        data_sharing_opt_in: dataSharing,
+      });
+      await Promise.allSettled([
+        updatePushPref('ORDER', orderPush),
+        updatePushPref('DELIVERY', orderPush),
+        updatePushPref('PAYMENT', paymentPush),
+        updatePushPref('PROMO', marketing),
+      ]);
+      await refreshUser();
+      setSavedMsg('Your profile and privacy settings have been saved.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save changes. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const initial = (fullName || user?.email || 'D').trim().charAt(0).toUpperCase();
+
+  return (
+    <div className="min-h-screen bg-surface-subtle pb-12">
+      <div className="max-w-2xl mx-auto px-4 md:px-6 pt-5 flex flex-col gap-5">
+        {/* Official Page Header */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/profile')}
+            aria-label="Back to profile"
+            className="w-10 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:bg-surface-subtle inline-flex items-center justify-center shrink-0 transition-colors"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="font-headline text-headline-sm text-brand-dark">Edit Profile &amp; Privacy</h2>
-              <button
-                type="button"
-                onClick={() => setEditOpen(false)}
-                className="w-8 h-8 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark inline-flex items-center justify-center"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleSave} className="flex flex-col gap-3.5">
-              <div>
-                <label className="block font-label text-label-md text-brand-dark mb-1">Full Name</label>
-                <input
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  required
-                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md focus:border-brand-orange focus:ring-0"
-                />
-              </div>
-              <div>
-                <label className="block font-label text-label-md text-brand-dark mb-1">Email</label>
-                <input
-                  value={user?.email || ''}
-                  disabled
-                  className="w-full rounded-xl bg-surface-muted border border-brand-light px-3.5 py-2.5 text-body-md text-muted-text"
-                />
-              </div>
-              <div>
-                <label className="block font-label text-label-md text-brand-dark mb-1">Phone</label>
-                <input
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 98765 43210"
-                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md focus:border-brand-orange focus:ring-0"
-                />
-              </div>
-              <label className="flex items-center gap-2 font-body text-body-sm text-brand-dark cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={marketing}
-                  onChange={(e) => setMarketing(e.target.checked)}
-                  className="rounded border-brand-light text-brand-orange focus:ring-brand-orange"
-                />
-                Receive promotional offers and coupons
-              </label>
-              <label className="flex items-center gap-2 font-body text-body-sm text-brand-dark cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={dataSharing}
-                  onChange={(e) => setDataSharing(e.target.checked)}
-                  className="rounded border-brand-light text-brand-orange focus:ring-brand-orange"
-                />
-                Allow personalized restaurant recommendations
-              </label>
-              {saved && <p className="font-label text-label-sm text-success">{saved}</p>}
-              <button
-                type="submit"
-                disabled={saving}
-                className="w-full py-3 rounded-xl bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-lg transition-colors disabled:opacity-60 mt-1"
-              >
-                {saving ? 'Saving...' : 'Save Changes'}
-              </button>
-            </form>
+            <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div>
+            <h1 className="font-headline text-headline-md text-brand-dark">Edit Profile &amp; Privacy</h1>
+            <p className="font-body text-xs text-muted-text">
+              Manage your personal details, notification choices, and privacy settings.
+            </p>
           </div>
         </div>
-      )}
+
+        {/* Account Identity Summary Card */}
+        <div className="bg-brand-white rounded-2xl border border-brand-light p-5 flex items-center gap-4 shadow-sm">
+          <div className="w-14 h-14 rounded-full bg-gradient-to-br from-brand-orange to-brand-purple text-white font-headline text-xl font-bold flex items-center justify-center shrink-0">
+            {initial}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="font-headline text-base text-brand-dark font-bold truncate">
+              {user?.full_name || 'DECuise Member'}
+            </div>
+            <div className="font-body text-xs text-muted-text truncate mt-0.5">{user?.email}</div>
+            <div className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-label text-[11px]">
+              <span className="material-symbols-outlined text-[13px]">verified</span>
+              <span>Verified Account</span>
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={handleSave} className="flex flex-col gap-5">
+          {/* Personal Information */}
+          <section className="bg-brand-white rounded-2xl border border-brand-light p-5 md:p-6 shadow-sm flex flex-col gap-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-brand-light/70">
+              <span className="material-symbols-outlined text-[20px] text-brand-orange">badge</span>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Personal Information</h2>
+            </div>
+
+            <div>
+              <label htmlFor="profile-full-name" className="block font-label text-label-md text-brand-dark mb-1.5">
+                Full Name
+              </label>
+              <input
+                id="profile-full-name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required
+                placeholder="Enter your full name"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-4 py-3 text-body-md text-brand-dark focus:border-brand-orange focus:bg-brand-white focus:outline-none transition-colors"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="profile-email" className="block font-label text-label-md text-brand-dark mb-1.5">
+                Email Address
+              </label>
+              <div className="relative">
+                <input
+                  id="profile-email"
+                  value={user?.email || ''}
+                  disabled
+                  className="w-full rounded-xl bg-surface-muted border border-brand-light px-4 py-3 pr-10 text-body-md text-muted-text cursor-not-allowed"
+                />
+                <span className="material-symbols-outlined text-[18px] text-muted-text absolute right-3 top-1/2 -translate-y-1/2">
+                  lock
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-text mt-1">
+                Your email address is linked to your login and cannot be changed here.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="profile-phone" className="block font-label text-label-md text-brand-dark mb-1.5">
+                Mobile Number
+              </label>
+              <input
+                id="profile-phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-4 py-3 text-body-md text-brand-dark focus:border-brand-orange focus:bg-brand-white focus:outline-none transition-colors"
+              />
+            </div>
+          </section>
+
+          {/* Notification & Privacy Controls */}
+          <section className="bg-brand-white rounded-2xl border border-brand-light p-5 md:p-6 shadow-sm">
+            <div className="flex items-center gap-2 pb-2 border-b border-brand-light/70">
+              <span className="material-symbols-outlined text-[20px] text-brand-orange">shield_person</span>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Notifications &amp; Privacy</h2>
+            </div>
+
+            <div className="mt-1">
+              <PrivacyToggleRow
+                title="Order & Delivery Alerts"
+                description="Get instant phone notifications when your order is accepted, picked up, or delivered."
+                checked={orderPush}
+                disabled={loadingPrefs}
+                onChange={(next) => {
+                  setOrderPush(next);
+                  void updatePushPref('ORDER', next);
+                  void updatePushPref('DELIVERY', next);
+                }}
+              />
+              <PrivacyToggleRow
+                title="Payment & Refund Updates"
+                description="Receive confirmation notifications for successful payments, failures, and refunds."
+                checked={paymentPush}
+                disabled={loadingPrefs}
+                onChange={(next) => {
+                  setPaymentPush(next);
+                  void updatePushPref('PAYMENT', next);
+                }}
+              />
+              <PrivacyToggleRow
+                title="Promotional Offers & Coupons"
+                description="Receive special discounts, festival deals, and coupon notifications from DECuise."
+                checked={marketing}
+                disabled={loadingPrefs}
+                onChange={(next) => {
+                  setMarketing(next);
+                  void updatePushPref('PROMO', next);
+                }}
+              />
+              <PrivacyToggleRow
+                title="Personalized Recommendations"
+                description="Allow DECuise to suggest restaurants and dishes based on your order history."
+                checked={dataSharing}
+                onChange={setDataSharing}
+              />
+            </div>
+          </section>
+
+          {/* Feedback */}
+          {errorMsg && (
+            <div className="rounded-xl border border-error/30 bg-error/10 px-4 py-3 text-sm text-error flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px]">error</span>
+              <span>{errorMsg}</span>
+            </div>
+          )}
+          {savedMsg && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px]">check_circle</span>
+              <span>{savedMsg}</span>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-brand-white border border-brand-light text-brand-dark font-label text-label-lg hover:bg-surface-subtle transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 py-3.5 rounded-xl bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-lg shadow-sm transition-colors disabled:opacity-60"
+            >
+              {saving ? 'Saving Changes...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+
+        {/* Data & Legal */}
+        <section className="bg-brand-white rounded-2xl border border-brand-light overflow-hidden shadow-sm">
+          <div className="px-5 py-3.5 border-b border-brand-light/70 flex items-center gap-2">
+            <span className="material-symbols-outlined text-[19px] text-muted-text">gavel</span>
+            <h2 className="font-label text-label-sm uppercase tracking-wider text-muted-text">Data &amp; Legal</h2>
+          </div>
+          <a
+            href="/privacy.html"
+            className="flex items-center justify-between px-5 py-3.5 hover:bg-surface-subtle transition-colors border-b border-brand-light/60"
+          >
+            <span className="font-body text-sm text-brand-dark">Privacy Policy</span>
+            <span className="material-symbols-outlined text-[18px] text-muted-text">chevron_right</span>
+          </a>
+          <a
+            href="/privacy.html#delete-account"
+            className="flex items-center justify-between px-5 py-3.5 hover:bg-error/5 transition-colors text-error"
+          >
+            <span className="font-body text-sm">Delete Account &amp; Data</span>
+            <span className="material-symbols-outlined text-[18px]">chevron_right</span>
+          </a>
+        </section>
+      </div>
     </div>
   );
 };
@@ -988,31 +1185,237 @@ export const FavouritesPage: React.FC = () => {
 };
 
 export const PaymentsHistoryPage: React.FC = () => {
+  const navigate = useNavigate();
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'ALL' | 'PAID' | 'PENDING' | 'CANCELLED' | 'FAILED' | 'REFUNDS'>('ALL');
+
   useEffect(() => {
-    apiClient.get<PaymentRecord[]>('/api/v1/payments').then((r) => setPayments(r.data ?? []));
+    setLoading(true);
+    apiClient
+      .get<PaymentRecord[]>('/api/v1/payments')
+      .then((r) => setPayments(r.data ?? []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
+  const paidTotalMinor = payments
+    .filter((p) => p.status === 'PAID')
+    .reduce((acc, p) => acc + (p.amount_minor || 0), 0);
+  const pendingTotalMinor = payments
+    .filter((p) => p.status === 'PENDING')
+    .reduce((acc, p) => acc + (p.amount_minor || 0), 0);
+  const refundsList = payments.filter((p) => p.status === 'REFUNDED' || p.status === 'PARTIALLY_REFUNDED');
+  const refundsTotalMinor = refundsList.reduce((acc, p) => acc + (p.amount_minor || 0), 0);
+
+  const filtered = payments.filter((p) => {
+    if (tab === 'ALL') return true;
+    if (tab === 'REFUNDS') return p.status === 'REFUNDED' || p.status === 'PARTIALLY_REFUNDED';
+    return p.status === tab;
+  });
+
+  const formatMethod = (m: string) => {
+    const upper = (m || '').toUpperCase();
+    if (upper.includes('CASH')) return { label: 'Cash on Delivery', icon: 'payments' };
+    if (upper.includes('UPI')) return { label: 'Direct UPI', icon: 'qr_code_2' };
+    if (upper.includes('CARD')) return { label: 'Online Card', icon: 'credit_card' };
+    return { label: m.replace(/_/g, ' ') || 'Online Payment', icon: 'account_balance_wallet' };
+  };
+
+  const statusBadge = (s: string) => {
+    switch ((s || '').toUpperCase()) {
+      case 'PAID':
+        return { label: 'Paid', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+      case 'PENDING':
+        return { label: 'Pending', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+      case 'CANCELLED':
+        return { label: 'Cancelled', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+      case 'FAILED':
+        return { label: 'Failed', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+      case 'REFUNDED':
+        return { label: 'Refunded', cls: 'bg-purple-50 text-purple-700 border-purple-200' };
+      case 'PARTIALLY_REFUNDED':
+        return { label: 'Partial Refund', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+      default:
+        return { label: s || 'Unknown', cls: 'bg-surface-subtle text-muted-text border-brand-light' };
+    }
+  };
+
+  const tabs: Array<{ key: typeof tab; label: string; count: number }> = [
+    { key: 'ALL', label: 'All', count: payments.length },
+    { key: 'PAID', label: 'Paid', count: payments.filter((p) => p.status === 'PAID').length },
+    { key: 'PENDING', label: 'Pending', count: payments.filter((p) => p.status === 'PENDING').length },
+    { key: 'CANCELLED', label: 'Cancelled', count: payments.filter((p) => p.status === 'CANCELLED').length },
+    { key: 'FAILED', label: 'Failed', count: payments.filter((p) => p.status === 'FAILED').length },
+    { key: 'REFUNDS', label: 'Refunds', count: refundsList.length },
+  ];
+
+  const shortRef = (id: string) => (id && id.length > 10 ? `#${id.slice(-8).toUpperCase()}` : id || '—');
+
   return (
-    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
-      <h1 className="font-display text-headline-lg text-brand-dark mb-6">Payment History</h1>
-      <div className="bg-surface border border-brand-light rounded-xl overflow-x-auto">
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr><th className="p-4">Payment ID</th><th className="p-4">Order</th><th className="p-4">Method</th><th className="p-4">Amount</th><th className="p-4">Status</th></tr>
-          </thead>
-          <tbody>
-            {payments.map((p) => (
-              <tr key={p.id} className="border-b border-brand-light">
-                <td className="p-4 font-mono text-mono-sm">{p.id}</td>
-                <td className="p-4">{p.order_id}</td>
-                <td className="p-4">{p.method}</td>
-                <td className="p-4 tabular-nums">{formatMoney(p.amount_minor)}</td>
-                <td className="p-4">{p.status}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="min-h-screen bg-surface-subtle pb-12">
+      <div className="max-w-3xl mx-auto px-4 md:px-6 pt-5 flex flex-col gap-5">
+        {/* Header */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/profile')}
+            aria-label="Back to profile"
+            className="w-10 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:bg-surface-subtle inline-flex items-center justify-center shrink-0 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div>
+            <h1 className="font-headline text-headline-md text-brand-dark">Payments &amp; Refunds</h1>
+            <p className="font-body text-xs text-muted-text">
+              View your order payment history, pending transactions, and refund status.
+            </p>
+          </div>
+        </div>
+
+        {/* Summary Cards */}
+        <div className="grid grid-cols-3 gap-3">
+          <div className="bg-brand-white rounded-2xl border border-brand-light p-4 shadow-sm">
+            <div className="text-[11px] font-label text-muted-text uppercase tracking-wide">Total Paid</div>
+            <div className="font-headline text-lg md:text-xl font-bold text-brand-dark tabular-nums mt-1">
+              {formatMoney(paidTotalMinor)}
+            </div>
+          </div>
+          <div className="bg-brand-white rounded-2xl border border-brand-light p-4 shadow-sm">
+            <div className="text-[11px] font-label text-muted-text uppercase tracking-wide">Pending</div>
+            <div className="font-headline text-lg md:text-xl font-bold text-amber-700 tabular-nums mt-1">
+              {formatMoney(pendingTotalMinor)}
+            </div>
+          </div>
+          <div className="bg-brand-white rounded-2xl border border-brand-light p-4 shadow-sm">
+            <div className="text-[11px] font-label text-muted-text uppercase tracking-wide">Refunds</div>
+            <div className="font-headline text-lg md:text-xl font-bold text-purple-700 tabular-nums mt-1">
+              {formatMoney(refundsTotalMinor)}
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {tabs.map((t) => {
+            const active = tab === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setTab(t.key)}
+                className={`px-4 py-2 rounded-full font-label text-xs whitespace-nowrap transition-colors border ${
+                  active
+                    ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                    : 'bg-brand-white text-brand-dark border-brand-light hover:bg-surface-subtle'
+                }`}
+              >
+                {t.label} <span className={active ? 'opacity-90' : 'text-muted-text'}>({t.count})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Transactions List */}
+        {loading ? (
+          <div className="bg-brand-white rounded-2xl border border-brand-light p-10 text-center text-sm text-muted-text">
+            Loading transactions...
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="bg-brand-white rounded-2xl border border-brand-light p-10 text-center flex flex-col items-center gap-2">
+            <span className="w-12 h-12 rounded-full bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[24px]">
+                {tab === 'REFUNDS' ? 'currency_exchange' : 'receipt_long'}
+              </span>
+            </span>
+            <div className="font-headline text-base text-brand-dark font-bold mt-1">
+              {tab === 'REFUNDS' ? 'No refunds yet' : 'No transactions found'}
+            </div>
+            <p className="text-xs text-muted-text max-w-xs">
+              {tab === 'REFUNDS'
+                ? 'When an order is refunded, the refund status and details will appear here.'
+                : 'Transactions matching this filter will appear here once placed.'}
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {filtered.map((p) => {
+              const method = formatMethod(p.method);
+              const badge = statusBadge(p.status);
+              const dateStr = p.created_at
+                ? new Date(p.created_at).toLocaleString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })
+                : '';
+
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => navigate(`/orders/${p.order_id}/track`)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') navigate(`/orders/${p.order_id}/track`);
+                  }}
+                  className="bg-brand-white rounded-2xl border border-brand-light p-4 shadow-sm hover:border-brand-orange/60 transition-colors cursor-pointer flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <span className="w-11 h-11 rounded-xl bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[22px]">{method.icon}</span>
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-label text-sm font-bold text-brand-dark truncate">{method.label}</div>
+                      <div className="font-body text-xs text-muted-text truncate mt-0.5">
+                        Order {shortRef(p.order_id)}
+                        {dateStr ? ` · ${dateStr}` : ''}
+                      </div>
+                      <div className="font-mono text-[10px] text-muted-text/80 mt-0.5 truncate">
+                        Ref: {shortRef(p.id)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <div className="font-headline text-base font-bold text-brand-dark tabular-nums">
+                      {formatMoney(p.amount_minor)}
+                    </div>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-label text-[11px] font-semibold ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Billing Help Footer */}
+        <div className="bg-brand-white rounded-2xl border border-brand-light p-4 flex items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-full bg-surface-subtle text-brand-dark inline-flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[19px]">support_agent</span>
+            </span>
+            <div className="min-w-0">
+              <div className="font-label text-xs font-bold text-brand-dark">Need help with a payment or refund?</div>
+              <div className="text-[11px] text-muted-text truncate">
+                Refunds typically settle within 5–7 business days to your original payment method.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/support')}
+            className="px-3.5 py-2 rounded-full border border-brand-orange text-brand-orange font-label text-xs hover:bg-brand-orange/5 shrink-0 transition-colors"
+          >
+            Get Help
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -1045,42 +1448,322 @@ export const NotificationsPage: React.FC = () => {
   );
 };
 
+const SUPPORT_TOPICS = [
+  { label: 'Order Issue', icon: 'receipt_long', subject: 'Issue with my order' },
+  { label: 'Payment & Refund', icon: 'payments', subject: 'Payment or refund inquiry' },
+  { label: 'Delivery Delay', icon: 'two_wheeler', subject: 'Order delivery delay' },
+  { label: 'Account & Login', icon: 'person', subject: 'Account or login help' },
+  { label: 'Food Quality', icon: 'restaurant', subject: 'Food quality or missing item' },
+  { label: 'Other', icon: 'help', subject: 'General support request' },
+];
+
+const SUPPORT_FAQS = [
+  {
+    q: 'How long do refunds take?',
+    a: 'Once a refund is processed, it typically reflects in your original payment method within 5–7 business days. Cash on Delivery orders cancelled before delivery are marked as Cancelled with no charge.',
+  },
+  {
+    q: 'How can I cancel my order?',
+    a: 'Open the order from My Orders and tap Cancel Order before the restaurant starts preparing your food.',
+  },
+  {
+    q: 'Why is my order taking longer than expected?',
+    a: 'Restaurants may adjust preparation times during peak hours. You can track live updates and your rider’s location from the order tracking page.',
+  },
+  {
+    q: 'How do I enable or manage phone notifications?',
+    a: 'Go to Profile → Edit Profile & Privacy to toggle Order, Payment, and Promotional notifications anytime.',
+  },
+];
+
 export const SupportPage: React.FC = () => {
+  const navigate = useNavigate();
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
-  const load = () => apiClient.get<SupportTicket[]>('/api/v1/support/tickets').then((r) => setTickets(r.data ?? []));
-  useEffect(() => { void load(); }, []);
+  const [submitting, setSubmitting] = useState(false);
+  const [successMsg, setSuccessMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+
+  const load = () => {
+    setLoading(true);
+    return apiClient
+      .get<SupportTicket[]>('/api/v1/support/tickets')
+      .then((r) => setTickets(r.data ?? []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiClient.post('/api/v1/support/tickets', { subject, message });
-    setSubject('');
-    setMessage('');
-    await load();
+    setSubmitting(true);
+    setSuccessMsg('');
+    setErrorMsg('');
+    try {
+      await apiClient.post('/api/v1/support/tickets', {
+        subject: subject.trim(),
+        message: message.trim(),
+      });
+      setSubject('');
+      setMessage('');
+      setSuccessMsg('Your support ticket has been submitted. Our team will get back to you soon.');
+      await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to submit your request. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const ticketBadge = (status: string) => {
+    switch ((status || '').toUpperCase()) {
+      case 'RESOLVED':
+      case 'CLOSED':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      case 'IN_PROGRESS':
+        return 'bg-amber-50 text-amber-700 border-amber-200';
+      default:
+        return 'bg-brand-orange/10 text-brand-orange border-brand-orange/25';
+    }
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
-      <h1 className="font-display text-headline-lg text-brand-dark mb-6">Support &amp; Help</h1>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-          <h2 className="font-headline text-headline-sm text-brand-dark mb-3">My Tickets</h2>
-          {tickets.map((t) => (
-            <div key={t.id} className="py-3 border-b border-brand-light">
-              <div className="flex justify-between"><strong className="font-label text-label-md">{t.subject}</strong><span className="font-label text-label-sm text-on-orange-tint">{t.status}</span></div>
-              <p className="font-body text-body-sm text-muted-text mt-1">{t.message}</p>
-            </div>
+    <div className="min-h-screen bg-surface-subtle pb-12">
+      <div className="max-w-5xl mx-auto px-4 md:px-6 pt-5 flex flex-col gap-6">
+        {/* Header */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/profile')}
+            aria-label="Back to profile"
+            className="w-10 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:bg-surface-subtle inline-flex items-center justify-center shrink-0 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div>
+            <h1 className="font-headline text-headline-md text-brand-dark">Support &amp; Help</h1>
+            <p className="font-body text-xs text-muted-text">
+              Get help with orders, payments, refunds, or your DECuise account.
+            </p>
+          </div>
+        </div>
+
+        {/* Quick Help Shortcuts */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {SUPPORT_TOPICS.map((topic) => (
+            <button
+              key={topic.label}
+              type="button"
+              onClick={() => {
+                setSubject(topic.subject);
+                document.getElementById('support-subject')?.focus();
+              }}
+              className={`bg-brand-white rounded-2xl border p-3.5 flex flex-col items-center text-center gap-1.5 transition-colors shadow-sm ${
+                subject === topic.subject
+                  ? 'border-brand-orange bg-brand-orange/5'
+                  : 'border-brand-light hover:border-brand-orange/60'
+              }`}
+            >
+              <span className="w-9 h-9 rounded-full bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center">
+                <span className="material-symbols-outlined text-[19px]">{topic.icon}</span>
+              </span>
+              <span className="font-label text-xs text-brand-dark leading-tight">{topic.label}</span>
+            </button>
           ))}
         </div>
-        <form onSubmit={submit} className="bg-surface-subtle border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-          <h2 className="font-headline text-headline-sm text-brand-dark">Submit a Request</h2>
-          <input placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2 text-body-md" />
-          <textarea rows={4} placeholder="Describe your issue..." value={message} onChange={(e) => setMessage(e.target.value)} required className="rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2 text-body-md" />
-          <button type="submit" className="self-start px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">
-            Submit Ticket
+
+        {/* Main Grid: Tickets + Submit Form */}
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+          {/* My Tickets */}
+          <section className="lg:col-span-3 bg-brand-white border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-brand-light/70">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[20px] text-brand-orange">confirmation_number</span>
+                <h2 className="font-headline text-headline-sm text-brand-dark">My Tickets</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="font-label text-xs text-brand-orange hover:underline"
+              >
+                Refresh
+              </button>
+            </div>
+
+            {loading ? (
+              <div className="py-12 text-center text-sm text-muted-text">Loading tickets...</div>
+            ) : tickets.length === 0 ? (
+              <div className="py-12 text-center flex flex-col items-center gap-2">
+                <span className="w-12 h-12 rounded-full bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[24px]">support_agent</span>
+                </span>
+                <div className="font-headline text-sm font-bold text-brand-dark mt-1">No support tickets yet</div>
+                <p className="font-body text-xs text-muted-text max-w-xs">
+                  Select a quick topic above or submit a request and we’ll track it right here.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col divide-y divide-brand-light/70 mt-1">
+                {tickets.map((t) => {
+                  const dateStr = t.created_at
+                    ? new Date(t.created_at).toLocaleString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })
+                    : '';
+                  return (
+                    <div key={t.id} className="py-4 first:pt-3 last:pb-1">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-label text-sm font-bold text-brand-dark break-words">{t.subject}</div>
+                          {dateStr && <div className="text-[11px] text-muted-text mt-0.5">{dateStr}</div>}
+                        </div>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase shrink-0 ${ticketBadge(
+                            t.status
+                          )}`}
+                        >
+                          {t.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <p className="font-body text-xs text-muted-text mt-2 leading-relaxed break-words">{t.message}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Submit a Request */}
+          <form
+            onSubmit={submit}
+            className="lg:col-span-2 bg-brand-white border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-4 h-fit"
+          >
+            <div className="flex items-center gap-2 pb-2 border-b border-brand-light/70">
+              <span className="material-symbols-outlined text-[20px] text-brand-orange">edit_note</span>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Submit a Request</h2>
+            </div>
+
+            <div>
+              <label htmlFor="support-subject" className="block font-label text-xs text-brand-dark mb-1.5">
+                Subject
+              </label>
+              <input
+                id="support-subject"
+                placeholder="Brief summary of your issue"
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                required
+                maxLength={120}
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:border-brand-orange focus:bg-brand-white focus:outline-none transition-colors"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="support-message" className="block font-label text-xs text-brand-dark mb-1.5">
+                Describe your issue
+              </label>
+              <textarea
+                id="support-message"
+                rows={4}
+                placeholder="Share order number, payment details, or what went wrong..."
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                required
+                maxLength={1000}
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:border-brand-orange focus:bg-brand-white focus:outline-none transition-colors resize-none"
+              />
+            </div>
+
+            {errorMsg && (
+              <div className="rounded-xl border border-error/30 bg-error/10 px-3.5 py-2.5 text-xs text-error">
+                {errorMsg}
+              </div>
+            )}
+            {successMsg && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+                {successMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-sm shadow-sm transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
+            >
+              <span className="material-symbols-outlined text-[18px]">send</span>
+              <span>{submitting ? 'Submitting...' : 'Submit Ticket'}</span>
+            </button>
+          </form>
+        </div>
+
+        {/* Frequently Asked Questions */}
+        <section className="bg-brand-white border border-brand-light rounded-2xl overflow-hidden shadow-sm">
+          <div className="px-5 md:px-6 py-4 border-b border-brand-light/70 flex items-center gap-2">
+            <span className="material-symbols-outlined text-[20px] text-brand-orange">quiz</span>
+            <h2 className="font-headline text-headline-sm text-brand-dark">Frequently Asked Questions</h2>
+          </div>
+          <div className="divide-y divide-brand-light/70">
+            {SUPPORT_FAQS.map((faq, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={faq.q}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="w-full px-5 md:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-surface-subtle transition-colors"
+                  >
+                    <span className="font-label text-sm text-brand-dark">{faq.q}</span>
+                    <span
+                      className={`material-symbols-outlined text-[20px] text-muted-text transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    >
+                      expand_more
+                    </span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-5 md:px-6 pb-4 font-body text-xs text-muted-text leading-relaxed">
+                      {faq.a}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Quick Links Footer */}
+        <div className="flex flex-wrap gap-2.5 justify-center">
+          <button
+            type="button"
+            onClick={() => navigate('/orders')}
+            className="px-4 py-2 rounded-full bg-brand-white border border-brand-light font-label text-xs text-brand-dark hover:border-brand-orange/60 transition-colors"
+          >
+            My Orders
           </button>
-        </form>
+          <button
+            type="button"
+            onClick={() => navigate('/payments')}
+            className="px-4 py-2 rounded-full bg-brand-white border border-brand-light font-label text-xs text-brand-dark hover:border-brand-orange/60 transition-colors"
+          >
+            Payments &amp; Refunds
+          </button>
+          <a
+            href="/privacy.html"
+            className="px-4 py-2 rounded-full bg-brand-white border border-brand-light font-label text-xs text-brand-dark hover:border-brand-orange/60 transition-colors"
+          >
+            Privacy Policy
+          </a>
+        </div>
       </div>
     </div>
   );
