@@ -48,9 +48,9 @@ fn resolve_delivery_fee_minor(
         if let (Some(rlat), Some(rlng), Some(alat), Some(alng)) = (r_lat, r_lng, a_lat, a_lng) {
             if (rlat != 0.0 || rlng != 0.0) && (alat != 0.0 || alng != 0.0) {
                 let km = haversine_road_km(rlat, rlng, alat, alng);
-                let billed_km = km.max(1.0);
-                let fee = (billed_km * settings.delivery_fee_per_km_minor as f64).round() as i64;
-                return (fee, Some((km * 10.0).round() / 10.0));
+                let display_km = ((km * 10.0).round() / 10.0).max(0.1);
+                let fee = (display_km * settings.delivery_fee_per_km_minor as f64).round() as i64;
+                return (fee, Some(display_km));
             }
         }
         return (settings.delivery_fee_per_km_minor, None);
@@ -62,7 +62,7 @@ fn resolve_platform_fee_minor(settings: &PlatformSettings, subtotal_minor: i64) 
     if settings.platform_fee_bps > 0 {
         (subtotal_minor * settings.platform_fee_bps + 5000) / 10000
     } else {
-        settings.platform_fee_minor
+        0
     }
 }
 

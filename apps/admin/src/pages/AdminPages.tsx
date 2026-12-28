@@ -1335,7 +1335,7 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
             />
             <span className="font-body text-[11px] text-muted-text mt-1 block">
-              Charged per km (minimum 1 km)
+              Charged proportionally per km
             </span>
           </div>
           <div>
@@ -1351,6 +1351,7 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
                 setSettings({
                   ...settings,
                   platform_fee_bps: bps,
+                  platform_fee_minor: 0,
                 });
               }}
               className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"

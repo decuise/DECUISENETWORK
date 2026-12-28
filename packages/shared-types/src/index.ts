@@ -238,6 +238,7 @@ export interface CartCalculationResponse {
   tax_minor: number;
   discount_minor: number;
   total_minor: number;
+  distance_km?: number | null;
   applied_coupon?: string | null;
   currency: string;
 }

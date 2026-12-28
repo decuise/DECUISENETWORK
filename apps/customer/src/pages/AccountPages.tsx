@@ -5,6 +5,7 @@ import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
 import { DetectedLocation, useLocationContext } from '../context/LocationContext';
+import { AddressPickerMap } from '../components/OsmMap';
 
 export const ProfilePage: React.FC = () => {
   const { user, logout, refreshUser } = useAuth();
@@ -415,6 +416,81 @@ export const AddressesPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
   const [suggestions, setSuggestions] = useState<DetectedLocation[]>([]);
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
+  const [pickerLat, setPickerLat] = useState<number>(detected?.latitude || 16.5449);
+  const [pickerLng, setPickerLng] = useState<number>(detected?.longitude || 81.5212);
+  const [resolvingPin, setResolvingPin] = useState(false);
+
+  const openMapPicker = () => {
+    const startLat =
+      typeof latitude === 'number' && Number.isFinite(latitude) && latitude !== 0
+        ? latitude
+        : detected?.latitude || 16.5449;
+    const startLng =
+      typeof longitude === 'number' && Number.isFinite(longitude) && longitude !== 0
+        ? longitude
+        : detected?.longitude || 81.5212;
+    setPickerLat(startLat);
+    setPickerLng(startLng);
+    setMapPickerOpen(true);
+  };
+
+  const confirmMapPin = async () => {
+    setResolvingPin(true);
+    try {
+      setLatitude(pickerLat);
+      setLongitude(pickerLng);
+      setApproxNotice(false);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(pickerLat)}&lon=${encodeURIComponent(pickerLng)}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          display_name?: string;
+          address?: {
+            road?: string;
+            neighbourhood?: string;
+            suburb?: string;
+            residential?: string;
+            city?: string;
+            town?: string;
+            village?: string;
+            county?: string;
+            state?: string;
+            postcode?: string;
+          };
+        };
+        const a = data.address || {};
+        const nextLine1 =
+          [a.road, a.neighbourhood || a.suburb || a.residential].filter(Boolean).join(', ') ||
+          (data.display_name ? data.display_name.split(',').slice(0, 2).join(', ').trim() : '');
+        const nextCity = a.city || a.town || a.village || a.county || city;
+        const nextState = a.state || state;
+        const nextPin = a.postcode || postalCode;
+        if (nextLine1) setLine1(nextLine1);
+        if (nextCity) setCity(nextCity);
+        if (nextState) setState(nextState);
+        if (nextPin) setPostalCode(nextPin);
+        setManualLocation({
+          label: nextLine1 || `${nextCity}`,
+          line1: nextLine1 || line1,
+          city: nextCity,
+          state: nextState,
+          postal_code: nextPin,
+          country: 'India',
+          latitude: pickerLat,
+          longitude: pickerLng,
+          isApproximate: false,
+        });
+      }
+      setMapPickerOpen(false);
+    } catch {
+      setMapPickerOpen(false);
+    } finally {
+      setResolvingPin(false);
+    }
+  };
 
   const load = async () => {
     const res = await apiClient.get<UserAddress[]>('/api/v1/customers/addresses');
@@ -646,6 +722,16 @@ export const AddressesPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                onClick={openMapPicker}
+                title="Set address from map"
+                className="px-3.5 py-2.5 rounded-xl bg-orange-tint border border-brand-orange/30 text-brand-orange font-label text-label-sm font-semibold hover:bg-brand-orange hover:text-white transition-colors shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[18px]">add_location_alt</span>
+                <span className="hidden sm:inline">Set Address from Map</span>
+                <span className="sm:hidden">Map</span>
+              </button>
+              <button
+                type="button"
                 disabled={searching || searchQuery.trim().length < 3}
                 onClick={() => void handleSearchAddress()}
                 className="px-4 py-2.5 rounded-xl bg-brand-dark text-white font-label text-label-sm font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
@@ -653,6 +739,72 @@ export const AddressesPage: React.FC = () => {
                 {searching ? '...' : 'Find'}
               </button>
             </div>
+            {mapPickerOpen && (
+              <div
+                className="fixed inset-0 z-50 bg-brand-dark/50 flex items-center justify-center p-4"
+                onClick={() => setMapPickerOpen(false)}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Set address from map"
+              >
+                <div
+                  className="w-full max-w-lg rounded-2xl bg-brand-white border border-brand-light shadow-2xl p-5 flex flex-col gap-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-headline text-headline-sm font-bold text-brand-dark">
+                        Set Address from Map
+                      </h3>
+                      <p className="font-body text-[12px] text-muted-text mt-0.5">
+                        Tap on the map or drag the pin to your exact delivery location.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMapPickerOpen(false)}
+                      className="w-8 h-8 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark inline-flex items-center justify-center"
+                      aria-label="Close map picker"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">close</span>
+                    </button>
+                  </div>
+
+                  <AddressPickerMap
+                    latitude={pickerLat}
+                    longitude={pickerLng}
+                    onChange={(lat, lng) => {
+                      setPickerLat(lat);
+                      setPickerLng(lng);
+                    }}
+                    className="w-full h-[300px] sm:h-[340px] rounded-xl overflow-hidden border border-brand-light"
+                  />
+
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <span className="font-mono text-[11px] text-muted-text">
+                      {pickerLat.toFixed(6)}, {pickerLng.toFixed(6)}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMapPickerOpen(false)}
+                        className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm text-brand-dark"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolvingPin}
+                        onClick={() => void confirmMapPin()}
+                        className="px-5 py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-label-sm font-semibold disabled:opacity-60"
+                      >
+                        {resolvingPin ? 'Setting...' : 'Confirm Address'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
             {suggestions.length > 0 && (
               <div className="bg-surface border border-brand-light rounded-xl divide-y divide-brand-light max-h-48 overflow-y-auto shadow-md">
                 {suggestions.map((s, idx) => (

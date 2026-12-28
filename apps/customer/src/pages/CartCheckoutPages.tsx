@@ -605,7 +605,17 @@ export const CartAndCheckoutPage: React.FC = () => {
             <div className="border-t border-brand-light pt-4 flex flex-col gap-2 font-body text-body-md tabular-nums">
               <div className="flex justify-between"><span>Item Subtotal</span><span>{formatMoney(totals.subtotal_minor)}</span></div>
               <div className="flex justify-between"><span>Restaurant Charges</span><span>{formatMoney(totals.restaurant_charges_minor)}</span></div>
-              <div className="flex justify-between"><span>Delivery Fee</span><span>{formatMoney(totals.delivery_fee_minor)}</span></div>
+              <div className="flex justify-between">
+                <span>
+                  Delivery Fee
+                  {typeof totals.distance_km === 'number' && Number.isFinite(totals.distance_km) && (
+                    <span className="ml-1.5 text-[12px] text-muted-text">
+                      ({totals.distance_km.toFixed(1)} km)
+                    </span>
+                  )}
+                </span>
+                <span>{formatMoney(totals.delivery_fee_minor)}</span>
+              </div>
               <div className="flex justify-between"><span>Platform Fee</span><span>{formatMoney(totals.platform_fee_minor)}</span></div>
               <div className="flex justify-between"><span>Taxes</span><span>{formatMoney(totals.tax_minor)}</span></div>
               {totals.discount_minor > 0 && (
