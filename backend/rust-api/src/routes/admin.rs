@@ -1497,3 +1497,268 @@ pub async fn get_pricing_commission_admin(req: Request, env: &Env) -> Result<Res
         200,
     )
 }
+
+/// Returns active downloaded-app device counts and recent marketing broadcasts (Admin only).
+pub async fn get_admin_notification_summary(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+
+    let db = get_d1(env)?;
+    let rows = db
+        .prepare(
+            "SELECT app_type, COUNT(*) AS devices, COUNT(DISTINCT user_id) AS users
+             FROM device_tokens
+             WHERE is_active = 1
+             GROUP BY app_type",
+        )
+        .all()
+        .await
+        .ok()
+        .and_then(|r| r.results::<HashMap<String, serde_json::Value>>().ok())
+        .unwrap_or_default();
+
+    let mut customer_devices = 0i64;
+    let mut customer_users = 0i64;
+    let mut restaurant_devices = 0i64;
+    let mut restaurant_users = 0i64;
+    let mut rider_devices = 0i64;
+    let mut rider_users = 0i64;
+
+    for row in rows {
+        let app = val_str(row.get("app_type"));
+        let dev = val_i64(row.get("devices"));
+        let usr = val_i64(row.get("users"));
+        match app.as_str() {
+            "customer" => {
+                customer_devices = dev;
+                customer_users = usr;
+            }
+            "restaurant" => {
+                restaurant_devices = dev;
+                restaurant_users = usr;
+            }
+            "rider" => {
+                rider_devices = dev;
+                rider_users = usr;
+            }
+            _ => {}
+        }
+    }
+
+    let totals_row = db
+        .prepare("SELECT COUNT(*) AS devices, COUNT(DISTINCT user_id) AS users FROM device_tokens WHERE is_active = 1")
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    let history = db
+        .prepare(
+            "SELECT id, actor_role, details_json, created_at
+             FROM audit_logs
+             WHERE action = 'SEND_MARKETING_BROADCAST'
+             ORDER BY created_at DESC
+             LIMIT 20",
+        )
+        .all()
+        .await
+        .ok()
+        .and_then(|r| r.results::<HashMap<String, serde_json::Value>>().ok())
+        .unwrap_or_default();
+
+    json_ok(
+        serde_json::json!({
+            "counts": {
+                "total_devices": val_i64(totals_row.get("devices")),
+                "total_users": val_i64(totals_row.get("users")),
+                "customer_devices": customer_devices,
+                "customer_users": customer_users,
+                "restaurant_devices": restaurant_devices,
+                "restaurant_users": restaurant_users,
+                "rider_devices": rider_devices,
+                "rider_users": rider_users,
+            },
+            "history": history,
+        }),
+        200,
+    )
+}
+
+#[derive(Deserialize)]
+pub struct MarketingBroadcastReq {
+    pub audience: String, // "ALL" | "customer" | "restaurant" | "rider"
+    pub title: String,
+    pub body: String,
+    pub route: Option<String>,
+}
+
+/// Sends a promotional FCM push notification + in-app record to all active devices
+/// matching the selected audience. Respects `PROMO` push preferences and never exposes tokens.
+pub async fn send_marketing_broadcast(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+
+    let body: MarketingBroadcastReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid broadcast payload"),
+    };
+    let title = body.title.trim().to_string();
+    let msg_body = body.body.trim().to_string();
+    if title.is_empty() || title.chars().count() > 100 {
+        return json_err(400, "VALIDATION_ERROR", "Title must be between 1 and 100 characters");
+    }
+    if msg_body.is_empty() || msg_body.chars().count() > 300 {
+        return json_err(400, "VALIDATION_ERROR", "Message must be between 1 and 300 characters");
+    }
+
+    let audience_raw = body.audience.trim().to_string();
+    let filter_app = if audience_raw.eq_ignore_ascii_case("ALL") {
+        None
+    } else {
+        match crate::notifications::AppType::from_str_strict(&audience_raw) {
+            Some(a) => Some(a),
+            None => return json_err(400, "VALIDATION_ERROR", "Audience must be ALL, customer, restaurant, or rider"),
+        }
+    };
+
+    let db = get_d1(env)?;
+    let device_rows = if let Some(app) = filter_app {
+        db.prepare("SELECT user_id, app_type, fcm_token FROM device_tokens WHERE is_active = 1 AND app_type = ?1")
+            .bind(&[app.as_str().into()])?
+            .all()
+            .await?
+            .results::<HashMap<String, serde_json::Value>>()?
+    } else {
+        db.prepare("SELECT user_id, app_type, fcm_token FROM device_tokens WHERE is_active = 1")
+            .all()
+            .await?
+            .results::<HashMap<String, serde_json::Value>>()?
+    };
+
+    let requested_route = body.route.as_deref().unwrap_or("/").trim();
+    let mut seen_users: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut opted_out: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+
+    if let Ok(pref_res) = db
+        .prepare("SELECT user_id, app_type FROM notification_preferences WHERE UPPER(category) = 'PROMO' AND push_enabled = 0")
+        .all()
+        .await
+    {
+        if let Ok(pref_rows) = pref_res.results::<HashMap<String, serde_json::Value>>() {
+            for pr in pref_rows {
+                opted_out.insert((val_str(pr.get("user_id")), val_str(pr.get("app_type"))));
+            }
+        }
+    }
+
+    let creds_opt = crate::notifications::firebase_auth::load_service_account(env);
+    let access_token_opt = match creds_opt.as_ref() {
+        Some(c) => crate::notifications::firebase_auth::get_access_token(c).await.ok(),
+        None => None,
+    };
+
+    let mut push_attempted = 0usize;
+    let mut push_sent = 0usize;
+    let mut skipped_by_preference = 0usize;
+    let mut invalid_removed = 0usize;
+    let now = now_utc();
+
+    for row in device_rows {
+        let uid = val_str(row.get("user_id"));
+        let app_str = val_str(row.get("app_type"));
+        let fcm_token = val_str(row.get("fcm_token"));
+        let Some(app_type) = crate::notifications::AppType::from_str_strict(&app_str) else {
+            continue;
+        };
+        if uid.is_empty() || fcm_token.is_empty() {
+            continue;
+        }
+
+        let safe_route = if crate::notifications::validate_app_route(app_type, requested_route) {
+            requested_route.to_string()
+        } else {
+            crate::notifications::payload::default_route(app_type).to_string()
+        };
+
+        let notif_id = new_id("ntf");
+        if seen_users.insert(uid.clone()) {
+            let _ = db
+                .prepare(
+                    "INSERT INTO notifications (id, user_id, title, body, category, is_read, reference_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 'PROMO', 0, '', ?5)",
+                )
+                .bind(&[notif_id.clone().into(), uid.clone().into(), title.clone().into(), msg_body.clone().into(), now.clone().into()])?
+                .run()
+                .await;
+        }
+
+        if opted_out.contains(&(uid.clone(), app_str)) {
+            skipped_by_preference += 1;
+            continue;
+        }
+
+        if let (Some(creds), Some(access_token)) = (creds_opt.as_ref(), access_token_opt.as_deref()) {
+            let mut data = std::collections::BTreeMap::new();
+            data.insert("notification_id".to_string(), notif_id.clone());
+            data.insert("type".to_string(), "PROMO_BROADCAST".to_string());
+            data.insert("category".to_string(), "PROMO".to_string());
+            data.insert("route".to_string(), safe_route);
+            let payload = crate::notifications::NotificationPayload {
+                notification_id: notif_id,
+                event_type: "PROMO_BROADCAST".to_string(),
+                category: "PROMO".to_string(),
+                title: title.clone(),
+                body: msg_body.clone(),
+                data,
+            };
+            push_attempted += 1;
+            match crate::notifications::fcm_client::send_fcm_message(
+                &creds.project_id,
+                access_token,
+                &fcm_token,
+                app_type,
+                &payload,
+            )
+            .await
+            {
+                crate::notifications::fcm_client::FcmSendResult::Sent => {
+                    push_sent += 1;
+                }
+                crate::notifications::fcm_client::FcmSendResult::InvalidToken(_) => {
+                    invalid_removed += 1;
+                    let _ = db
+                        .prepare("UPDATE device_tokens SET is_active = 0, updated_at = ?1 WHERE fcm_token = ?2")
+                        .bind(&[now_utc().into(), fcm_token.into()])?
+                        .run()
+                        .await;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let audience_label = filter_app.map(|a| a.as_str()).unwrap_or("ALL");
+    let details = serde_json::json!({
+        "audience": audience_label,
+        "title": title,
+        "targeted_users": seen_users.len(),
+        "push_attempted": push_attempted,
+        "push_sent": push_sent,
+        "skipped_by_preference": skipped_by_preference,
+        "invalid_removed": invalid_removed,
+    });
+    write_audit(&db, &user.id, user.role.as_str(), "SEND_MARKETING_BROADCAST", "NOTIFICATION", audience_label, details.clone()).await;
+
+    json_ok(details, 200)
+}

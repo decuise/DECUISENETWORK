@@ -224,6 +224,8 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .get_async("/api/v1/admin/audit-logs", |req, ctx| async move { routes::admin::list_audit_logs(req, &ctx.env).await })
         .get_async("/api/v1/admin/users", |req, ctx| async move { routes::admin::list_admin_users(req, &ctx.env).await })
+        .get_async("/api/v1/admin/notifications/summary", |req, ctx| async move { routes::admin::get_admin_notification_summary(req, &ctx.env).await })
+        .post_async("/api/v1/admin/notifications/broadcast", |req, ctx| async move { routes::admin::send_marketing_broadcast(req, &ctx.env).await })
         // Real-time WebSocket ticket & authenticated upgrade via Durable Object
         .post_async("/api/v1/realtime/ticket", |mut req, ctx| async move {
             let user = match auth::authenticate_request(&req, &ctx.env).await {

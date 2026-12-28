@@ -16,6 +16,7 @@ import {
   AdminRidersPage,
   AdminRolesPage,
 } from './pages/AdminPages';
+import { NotificationManagementPage } from './pages/NotificationManagementPage';
 
 const ProtectedAdmin: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
   const { user, loading } = useAuth();
@@ -35,6 +36,7 @@ export const App: React.FC = () => (
         <Route path="/riders" element={<ProtectedAdmin title="Rider Management"><AdminRidersPage /></ProtectedAdmin>} />
         <Route path="/orders" element={<ProtectedAdmin title="Order Management"><AdminOrdersAndCustomersPage /></ProtectedAdmin>} />
         <Route path="/assignments" element={<ProtectedAdmin title="Delivery Assignments"><AdminAssignmentsPage /></ProtectedAdmin>} />
+        <Route path="/notifications" element={<ProtectedAdmin title="Notification Management"><NotificationManagementPage /></ProtectedAdmin>} />
         <Route path="/pricing-commission" element={<ProtectedAdmin title="Pricing & Commission Algorithm"><AdminPricingCommissionPage /></ProtectedAdmin>} />
         <Route path="/finance" element={<ProtectedAdmin title="Finance & Platform Config"><AdminFinanceAndConfigPage /></ProtectedAdmin>} />
         <Route path="/refunds" element={<ProtectedAdmin title="Refunds & Reports"><AdminRefundsPage /></ProtectedAdmin>} />

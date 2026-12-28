@@ -20,6 +20,7 @@ const ADMIN_NAV_GROUPS = [
     group: 'Operations',
     items: [
       { label: 'Delivery Assignments', path: '/assignments', icon: 'local_shipping' },
+      { label: 'Notifications', path: '/notifications', icon: 'campaign' },
     ],
   },
   {
@@ -50,7 +51,7 @@ export const AdminShell: React.FC<{ title: string; children: React.ReactNode }> 
       {open && <div onClick={() => setOpen(false)} className="fixed inset-0 z-40 bg-brand-dark/30 lg:hidden" />}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-surface border-r border-brand-light flex flex-col justify-between transition-transform duration-state-change lg:translate-x-0 lg:static shrink-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 bg-surface border-r border-brand-light flex flex-col justify-between transition-transform duration-state-change lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen shrink-0 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
