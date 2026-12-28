@@ -1449,12 +1449,12 @@ export const NotificationsPage: React.FC = () => {
 };
 
 const SUPPORT_TOPICS = [
-  { label: 'Order Issue', icon: 'receipt_long', subject: 'Issue with my order' },
-  { label: 'Payment & Refund', icon: 'payments', subject: 'Payment or refund inquiry' },
-  { label: 'Delivery Delay', icon: 'two_wheeler', subject: 'Order delivery delay' },
-  { label: 'Account & Login', icon: 'person', subject: 'Account or login help' },
-  { label: 'Food Quality', icon: 'restaurant', subject: 'Food quality or missing item' },
-  { label: 'Other', icon: 'help', subject: 'General support request' },
+  { label: 'Order Issue', icon: 'receipt_long', subject: 'Issue with my order', requiresOrder: true },
+  { label: 'Payment & Refund', icon: 'payments', subject: 'Payment or refund inquiry', requiresOrder: true },
+  { label: 'Delivery Delay', icon: 'two_wheeler', subject: 'Order delivery delay', requiresOrder: true },
+  { label: 'Account & Login', icon: 'person', subject: 'Account or login help', requiresOrder: false },
+  { label: 'Food Quality', icon: 'restaurant', subject: 'Food quality or missing item', requiresOrder: true },
+  { label: 'Other', icon: 'help', subject: 'General support request', requiresOrder: false },
 ];
 
 const SUPPORT_FAQS = [
@@ -1479,13 +1479,21 @@ const SUPPORT_FAQS = [
 export const SupportPage: React.FC = () => {
   const navigate = useNavigate();
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectedTopic, setSelectedTopic] = useState<string>('');
+  const [orderId, setOrderId] = useState('');
+  const [orderPickerOpen, setOrderPickerOpen] = useState(false);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+
+  const showOrderPicker =
+    SUPPORT_TOPICS.find((t) => t.label === selectedTopic)?.requiresOrder ??
+    /order|payment|refund|delivery|food|quality/i.test(subject);
 
   const load = () => {
     setLoading(true);
@@ -1498,6 +1506,10 @@ export const SupportPage: React.FC = () => {
 
   useEffect(() => {
     void load();
+    apiClient
+      .get<Order[]>('/api/v1/orders')
+      .then((r) => setOrders(r.data ?? []))
+      .catch(() => {});
   }, []);
 
   const submit = async (e: React.FormEvent) => {
@@ -1509,9 +1521,13 @@ export const SupportPage: React.FC = () => {
       await apiClient.post('/api/v1/support/tickets', {
         subject: subject.trim(),
         message: message.trim(),
+        order_id: showOrderPicker && orderId ? orderId : undefined,
       });
       setSubject('');
       setMessage('');
+      setOrderId('');
+      setOrderPickerOpen(false);
+      setSelectedTopic('');
       setSuccessMsg('Your support ticket has been submitted. Our team will get back to you soon.');
       await load();
     } catch (err) {
@@ -1561,11 +1577,13 @@ export const SupportPage: React.FC = () => {
               key={topic.label}
               type="button"
               onClick={() => {
+                setSelectedTopic(topic.label);
                 setSubject(topic.subject);
+                if (!topic.requiresOrder) setOrderId('');
                 document.getElementById('support-subject')?.focus();
               }}
               className={`bg-brand-white rounded-2xl border p-3.5 flex flex-col items-center text-center gap-1.5 transition-colors shadow-sm ${
-                subject === topic.subject
+                selectedTopic === topic.label || subject === topic.subject
                   ? 'border-brand-orange bg-brand-orange/5'
                   : 'border-brand-light hover:border-brand-orange/60'
               }`}
@@ -1666,6 +1684,135 @@ export const SupportPage: React.FC = () => {
                 className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:border-brand-orange focus:bg-brand-white focus:outline-none transition-colors"
               />
             </div>
+
+            {showOrderPicker && (
+              <div className="relative">
+                <label className="block font-label text-xs text-brand-dark mb-1.5">
+                  Select Order
+                </label>
+                {orders.length === 0 ? (
+                  <div className="rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-xs text-muted-text">
+                    No recent orders found.
+                  </div>
+                ) : (
+                  (() => {
+                    const selectedOrder = orders.find((o) => o.id === orderId);
+                    const orderBadge = (st: string) => {
+                      if (st === 'DELIVERED') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                      if (st === 'CANCELLED') return 'bg-slate-100 text-slate-600 border-slate-200';
+                      return 'bg-brand-orange/10 text-brand-orange border-brand-orange/25';
+                    };
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setOrderPickerOpen((prev) => !prev)}
+                          className={`w-full rounded-xl border px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-2 ${
+                            orderPickerOpen
+                              ? 'border-brand-orange bg-brand-white ring-2 ring-brand-orange/15'
+                              : 'border-brand-light bg-surface-subtle hover:border-brand-orange/60'
+                          }`}
+                        >
+                          {selectedOrder ? (
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-label text-xs font-bold text-brand-dark truncate">
+                                  {selectedOrder.restaurant_name || 'Restaurant'}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border font-label text-[10px] font-semibold shrink-0 ${orderBadge(
+                                    selectedOrder.status
+                                  )}`}
+                                >
+                                  {selectedOrder.status.replace(/_/g, ' ')}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-muted-text mt-0.5 truncate tabular-nums">
+                                {selectedOrder.order_number || selectedOrder.id.slice(-8).toUpperCase()} ·{' '}
+                                {formatMoney(selectedOrder.total_minor)}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-sm text-muted-text">Choose an order (optional)</span>
+                          )}
+                          <span
+                            className={`material-symbols-outlined text-[20px] text-muted-text shrink-0 transition-transform ${
+                              orderPickerOpen ? 'rotate-180' : ''
+                            }`}
+                          >
+                            expand_more
+                          </span>
+                        </button>
+
+                        {orderPickerOpen && (
+                          <div className="absolute left-0 right-0 z-30 mt-2 rounded-2xl border border-brand-light bg-brand-white shadow-xl overflow-hidden">
+                            <div className="max-h-64 overflow-y-auto divide-y divide-brand-light/60">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOrderId('');
+                                  setOrderPickerOpen(false);
+                                }}
+                                className="w-full px-3.5 py-2.5 text-left text-xs font-label text-muted-text hover:bg-surface-subtle flex items-center justify-between"
+                              >
+                                <span>No specific order</span>
+                                {!orderId && (
+                                  <span className="material-symbols-outlined text-[16px] text-brand-orange">check</span>
+                                )}
+                              </button>
+                              {orders.map((o) => {
+                                const isSel = o.id === orderId;
+                                const dt = o.created_at
+                                  ? new Date(o.created_at).toLocaleDateString('en-IN', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                    })
+                                  : '';
+                                return (
+                                  <button
+                                    key={o.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setOrderId(o.id);
+                                      setOrderPickerOpen(false);
+                                    }}
+                                    className={`w-full px-3.5 py-3 text-left transition-colors flex items-center justify-between gap-2 ${
+                                      isSel ? 'bg-brand-orange/5' : 'hover:bg-surface-subtle'
+                                    }`}
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="font-label text-xs font-bold text-brand-dark truncate">
+                                        {o.restaurant_name || 'Restaurant'}
+                                      </div>
+                                      <div className="text-[11px] text-muted-text mt-0.5 truncate">
+                                        {o.order_number || o.id.slice(-8).toUpperCase()}
+                                        {dt ? ` · ${dt}` : ''}
+                                      </div>
+                                    </div>
+                                    <div className="flex flex-col items-end gap-1 shrink-0">
+                                      <span className="font-label text-xs font-bold text-brand-dark tabular-nums">
+                                        {formatMoney(o.total_minor)}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full border font-label text-[10px] font-semibold ${orderBadge(
+                                          o.status
+                                        )}`}
+                                      >
+                                        {o.status.replace(/_/g, ' ')}
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()
+                )}
+              </div>
+            )}
 
             <div>
               <label htmlFor="support-message" className="block font-label text-xs text-brand-dark mb-1.5">

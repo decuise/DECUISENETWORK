@@ -1436,15 +1436,28 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
   );
 };
 
+type AdminSupportTicketRow = SupportTicket & {
+  user_full_name?: string;
+  user_email?: string;
+  user_phone?: string;
+  order_number?: string;
+  order_status?: string;
+  order_total_minor?: number;
+  restaurant_name?: string;
+};
+
 export const AdminSupportTicketsPage: React.FC = () => {
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [tickets, setTickets] = useState<AdminSupportTicketRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'ALL' | 'OPEN' | 'RESOLVED'>('ALL');
+  const [selected, setSelected] = useState<AdminSupportTicketRow | null>(null);
+  const [resolutionNote, setResolutionNote] = useState('');
+  const [updating, setUpdating] = useState(false);
 
   const load = async () => {
     setLoading(true);
     try {
-      const tRes = await apiClient.get<SupportTicket[]>('/api/v1/admin/support');
+      const tRes = await apiClient.get<AdminSupportTicketRow[]>('/api/v1/admin/support');
       setTickets(tRes.data ?? []);
     } finally {
       setLoading(false);
@@ -1453,6 +1466,21 @@ export const AdminSupportTicketsPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, []);
+
+  const updateTicketStatus = async (ticketId: string, status: 'IN_PROGRESS' | 'RESOLVED') => {
+    setUpdating(true);
+    try {
+      await apiClient.put(`/api/v1/admin/support/${ticketId}`, {
+        status,
+        resolution_note: resolutionNote.trim() || (status === 'RESOLVED' ? 'Resolved by Admin' : 'Under review'),
+      });
+      await load();
+      setSelected(null);
+      setResolutionNote('');
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const filtered = tickets.filter((t) => {
     if (filter === 'ALL') return true;
@@ -1505,7 +1533,7 @@ export const AdminSupportTicketsPage: React.FC = () => {
             <tr key={t.id} className="border-b border-brand-light/70 last:border-b-0">
               <td className="py-3 pr-4">
                 <strong className="text-brand-dark">{t.subject}</strong>
-                <div className="text-xs text-muted-text mt-0.5">{t.message}</div>
+                <div className="text-xs text-muted-text mt-0.5 line-clamp-1">{t.message}</div>
               </td>
               <td className="py-3 pr-4 text-xs">{t.user_role}</td>
               <td className="py-3 pr-4">
@@ -1520,19 +1548,31 @@ export const AdminSupportTicketsPage: React.FC = () => {
                 </span>
               </td>
               <td className="py-3">
-                {t.status !== 'RESOLVED' && t.status !== 'CLOSED' && (
+                <div className="flex items-center gap-2">
+                  {t.status !== 'RESOLVED' && t.status !== 'CLOSED' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void apiClient
+                          .put(`/api/v1/admin/support/${t.id}`, { status: 'RESOLVED', resolution_note: 'Resolved by Admin' })
+                          .then(load)
+                      }
+                      className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:opacity-95"
+                    >
+                      Resolve
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() =>
-                      void apiClient
-                        .put(`/api/v1/admin/support/${t.id}`, { status: 'RESOLVED', resolution_note: 'Resolved by Admin' })
-                        .then(load)
-                    }
-                    className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:opacity-95"
+                    onClick={() => {
+                      setSelected(t);
+                      setResolutionNote(t.resolution_note || '');
+                    }}
+                    className="px-3 py-1 rounded-full border border-brand-light bg-surface-subtle text-brand-dark font-label text-label-sm hover:border-brand-orange hover:text-brand-orange transition-colors"
                   >
-                    Resolve
+                    Open
                   </button>
-                )}
+                </div>
               </td>
             </tr>
           ))}
@@ -1545,6 +1585,155 @@ export const AdminSupportTicketsPage: React.FC = () => {
           )}
         </tbody>
       </table>
+
+      {/* Ticket Detail Modal */}
+      {selected && (
+        <div
+          className="fixed inset-0 z-50 bg-brand-dark/45 flex items-center justify-center p-4"
+          onClick={() => setSelected(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-xl bg-brand-white rounded-2xl border border-brand-light shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-brand-light flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-headline text-lg font-bold text-brand-dark">{selected.subject}</h3>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-label border ${
+                      selected.status === 'RESOLVED' || selected.status === 'CLOSED'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-brand-orange/10 text-brand-orange border-brand-orange/25'
+                    }`}
+                  >
+                    {selected.status}
+                  </span>
+                </div>
+                <div className="text-xs text-muted-text mt-1">
+                  Ticket #{selected.id.slice(-8).toUpperCase()} · {new Date(selected.created_at).toLocaleString()}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                aria-label="Close ticket details"
+                className="w-8 h-8 rounded-full bg-surface-subtle text-muted-text hover:text-brand-dark inline-flex items-center justify-center shrink-0"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex flex-col gap-5">
+              {/* Customer Info */}
+              <div className="rounded-xl border border-brand-light bg-surface-subtle p-4">
+                <div className="text-[11px] font-label uppercase tracking-wider text-muted-text mb-2">Customer Info</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="text-muted-text block">Name</span>
+                    <strong className="text-brand-dark text-sm">{selected.user_full_name || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-text block">Role</span>
+                    <strong className="text-brand-dark">{selected.user_role}</strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-text block">Email</span>
+                    <strong className="text-brand-dark break-all">{selected.user_email || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-text block">Phone</span>
+                    <strong className="text-brand-dark">{selected.user_phone || 'Not provided'}</strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Linked Order Info */}
+              {selected.order_id && (
+                <div className="rounded-xl border border-brand-light bg-surface-subtle p-4">
+                  <div className="text-[11px] font-label uppercase tracking-wider text-muted-text mb-2">Linked Order</div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-muted-text block">Order Number</span>
+                      <strong className="font-mono text-brand-dark">
+                        {selected.order_number || selected.order_id.slice(-8).toUpperCase()}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-text block">Restaurant</span>
+                      <strong className="text-brand-dark">{selected.restaurant_name || '—'}</strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-text block">Amount</span>
+                      <strong className="text-brand-dark tabular-nums">
+                        {typeof selected.order_total_minor === 'number' ? formatMoney(selected.order_total_minor) : '—'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-muted-text block">Order Status</span>
+                      <strong className="text-brand-dark">{selected.order_status || '—'}</strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Full Issue Details */}
+              <div>
+                <div className="text-[11px] font-label uppercase tracking-wider text-muted-text mb-1.5">Full Issue Details</div>
+                <div className="rounded-xl border border-brand-light bg-brand-white p-4 text-sm text-brand-dark whitespace-pre-wrap leading-relaxed">
+                  {selected.message}
+                </div>
+              </div>
+
+              {/* Resolution Note */}
+              <div>
+                <label className="block text-[11px] font-label uppercase tracking-wider text-muted-text mb-1.5">
+                  Admin Resolution Note
+                </label>
+                <textarea
+                  rows={2}
+                  value={resolutionNote}
+                  onChange={(e) => setResolutionNote(e.target.value)}
+                  placeholder="Write a resolution note..."
+                  className="w-full rounded-xl border border-brand-light bg-surface-subtle px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-brand-light bg-surface-subtle flex items-center justify-end gap-2.5">
+              {selected.status !== 'RESOLVED' && selected.status !== 'CLOSED' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void updateTicketStatus(selected.id, 'IN_PROGRESS')}
+                    className="px-4 py-2 rounded-full border border-brand-light bg-brand-white text-brand-dark font-label text-xs hover:bg-surface-subtle disabled:opacity-50"
+                  >
+                    Mark In Progress
+                  </button>
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void updateTicketStatus(selected.id, 'RESOLVED')}
+                    className="px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs hover:opacity-95 disabled:opacity-50"
+                  >
+                    {updating ? 'Saving...' : 'Resolve Ticket'}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="px-4 py-2 rounded-full border border-brand-light bg-brand-white text-brand-dark font-label text-xs hover:bg-surface-subtle"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

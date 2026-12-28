@@ -1025,7 +1025,19 @@ pub async fn list_support_tickets_admin(req: Request, env: &Env) -> Result<Respo
         return json_err(s, c, &m);
     }
     let db = get_d1(env)?;
-    let res = db.prepare("SELECT t.*, u.email as user_email FROM support_tickets t JOIN users u ON t.user_id = u.id ORDER BY t.created_at DESC").all().await?;
+    let res = db
+        .prepare(
+            "SELECT t.*, u.full_name AS user_full_name, u.email AS user_email, u.phone AS user_phone,
+                    o.order_number, o.status AS order_status, o.total_minor AS order_total_minor,
+                    r.name AS restaurant_name
+             FROM support_tickets t
+             JOIN users u ON t.user_id = u.id
+             LEFT JOIN orders o ON o.id = t.order_id
+             LEFT JOIN restaurants r ON r.id = o.restaurant_id
+             ORDER BY t.created_at DESC",
+        )
+        .all()
+        .await?;
     json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
 }
 
