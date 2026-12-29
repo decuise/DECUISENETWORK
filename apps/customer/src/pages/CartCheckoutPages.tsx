@@ -17,6 +17,7 @@ export const CartAndCheckoutPage: React.FC = () => {
   const [totals, setTotals] = useState<CartCalculationResponse | null>(null);
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
   const [addressId, setAddressId] = useState('');
+  const [addressMenuOpen, setAddressMenuOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH_ON_DELIVERY');
   const [payConfig, setPayConfig] = useState<PublicPaymentConfig | null>(null);
   const [specialInstructions, setSpecialInstructions] = useState('');
@@ -298,28 +299,191 @@ export const CartAndCheckoutPage: React.FC = () => {
           <h2 className="font-headline text-headline-sm text-brand-dark">Delivery &amp; Payment</h2>
 
           <div>
-            <label className="block font-label text-label-md text-brand-dark mb-1.5">Delivery Address</label>
-            <select
-              value={addressId}
-              onChange={(e) => setAddressId(e.target.value)}
-              className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3.5 py-2.5 text-body-md focus:border-brand-dark focus:ring-0"
-            >
-              {addresses.length === 0 && <option value="">No saved address — add one</option>}
-              {addresses.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label} — {a.line1}, {a.city}
-                </option>
-              ))}
-            </select>
-            {user && (
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <label className="font-label text-label-md text-brand-dark">Delivery Address</label>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/addresses')}
+                  className="inline-flex items-center gap-1 font-label text-xs font-semibold text-brand-orange hover:underline"
+                >
+                  <span className="material-symbols-outlined text-[15px]">add_location_alt</span>
+                  <span>{addresses.length === 0 ? 'Add address' : 'Add / Manage'}</span>
+                </button>
+              )}
+            </div>
+
+            {addresses.length === 0 ? (
               <button
                 type="button"
-                onClick={() => navigate('/addresses')}
-                className="mt-2 font-label text-label-sm text-on-orange-tint hover:underline"
+                onClick={() => navigate(user ? '/addresses' : '/login')}
+                className="w-full p-4 rounded-xl border border-dashed border-brand-orange/50 bg-orange-tint/20 hover:bg-orange-tint/35 transition-colors flex items-center gap-3 text-left"
               >
-                + Add a delivery address
+                <span className="w-10 h-10 rounded-xl bg-brand-orange/15 text-brand-orange inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[20px]">add_location_alt</span>
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="font-label text-label-md text-brand-dark font-semibold">
+                    No saved address yet
+                  </div>
+                  <p className="font-body text-[12px] text-muted-text mt-0.5">
+                    Tap here to add your delivery location
+                  </p>
+                </div>
+                <span className="material-symbols-outlined text-[18px] text-brand-orange">chevron_right</span>
               </button>
-            )}
+            ) : (() => {
+              const selectedAddr = addresses.find((a) => a.id === addressId) ?? addresses[0];
+              const getAddrIcon = (label?: string | null) => {
+                const l = (label || '').trim().toLowerCase();
+                if (l.includes('home')) return 'home';
+                if (l.includes('work') || l.includes('office')) return 'work';
+                return 'location_on';
+              };
+              const selLabel = (selectedAddr.label || 'Address').trim();
+              const selLine = [selectedAddr.line1, selectedAddr.line2].filter(Boolean).join(', ');
+              const selCity = [selectedAddr.city, selectedAddr.state, selectedAddr.postal_code]
+                .filter(Boolean)
+                .join(', ');
+
+              return (
+                <div className="relative">
+                  {/* Collapsed Selected Address Card */}
+                  <button
+                    type="button"
+                    aria-expanded={addressMenuOpen}
+                    onClick={() => setAddressMenuOpen((v) => !v)}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 ${
+                      addressMenuOpen
+                        ? 'border-brand-orange bg-orange-tint/35 ring-2 ring-brand-orange/20 shadow-sm'
+                        : 'border-brand-orange bg-orange-tint/25 hover:bg-orange-tint/35 shadow-sm'
+                    }`}
+                  >
+                    <span className="w-10 h-10 rounded-xl bg-brand-orange text-white inline-flex items-center justify-center shrink-0 mt-0.5">
+                      <span className="material-symbols-outlined text-[20px]">
+                        {getAddrIcon(selectedAddr.label)}
+                      </span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-label text-label-md text-brand-dark font-semibold">
+                          {selLabel}
+                        </span>
+                        {selectedAddr.is_default && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-semibold">
+                            Default
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-body text-[12px] text-brand-dark/80 mt-0.5 leading-snug break-words">
+                        {selLine}
+                      </p>
+                      {selCity && (
+                        <p className="font-body text-[11px] text-muted-text mt-0.5 truncate">
+                          {selCity}
+                        </p>
+                      )}
+                    </div>
+                    <span className="w-8 h-8 rounded-full bg-surface border border-brand-light inline-flex items-center justify-center shrink-0 self-center text-brand-dark">
+                      <span
+                        className={`material-symbols-outlined text-[20px] transition-transform duration-200 ${
+                          addressMenuOpen ? 'rotate-180 text-brand-orange' : ''
+                        }`}
+                      >
+                        expand_more
+                      </span>
+                    </span>
+                  </button>
+
+                  {/* Expanded Address Selector List */}
+                  {addressMenuOpen && (
+                    <div
+                      role="radiogroup"
+                      aria-label="Select Delivery Address"
+                      className="mt-2 rounded-xl border border-brand-light bg-surface shadow-lg overflow-hidden"
+                    >
+                      <div className="max-h-64 overflow-y-auto divide-y divide-brand-light/70">
+                        {addresses.map((a) => {
+                          const selected = a.id === selectedAddr.id;
+                          const lbl = (a.label || 'Address').trim();
+                          const fullLine = [a.line1, a.line2].filter(Boolean).join(', ');
+                          const cityLine = [a.city, a.state, a.postal_code].filter(Boolean).join(', ');
+                          return (
+                            <button
+                              key={a.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => {
+                                setAddressId(a.id);
+                                setAddressMenuOpen(false);
+                              }}
+                              className={`w-full text-left p-3.5 transition-colors flex items-start gap-3 ${
+                                selected
+                                  ? 'bg-orange-tint/30'
+                                  : 'bg-surface hover:bg-surface-subtle'
+                              }`}
+                            >
+                              <span
+                                className={`w-9 h-9 rounded-lg inline-flex items-center justify-center shrink-0 mt-0.5 ${
+                                  selected
+                                    ? 'bg-brand-orange text-white'
+                                    : 'bg-surface-subtle text-brand-dark'
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-[18px]">
+                                  {getAddrIcon(a.label)}
+                                </span>
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-label text-label-md text-brand-dark font-semibold">
+                                    {lbl}
+                                  </span>
+                                  {a.is_default && (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-semibold">
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-body text-[12px] text-brand-dark/80 mt-0.5 leading-snug break-words">
+                                  {fullLine}
+                                </p>
+                                {cityLine && (
+                                  <p className="font-body text-[11px] text-muted-text mt-0.5 truncate">
+                                    {cityLine}
+                                  </p>
+                                )}
+                              </div>
+                              <span
+                                className={`w-5 h-5 rounded-full border-2 inline-flex items-center justify-center shrink-0 mt-2 ${
+                                  selected ? 'border-brand-orange' : 'border-brand-light'
+                                }`}
+                              >
+                                {selected && <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {user && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddressMenuOpen(false);
+                            navigate('/addresses');
+                          }}
+                          className="w-full px-3.5 py-2.5 border-t border-brand-light bg-surface-subtle/60 hover:bg-surface-subtle flex items-center justify-center gap-1.5 font-label text-xs font-semibold text-brand-orange transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">add_location_alt</span>
+                          <span>Add or manage addresses</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div>

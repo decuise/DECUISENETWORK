@@ -70,9 +70,10 @@ pub async fn authenticate_request(req: &Request, env: &Env) -> std::result::Resu
     let token = extract_bearer_or_cookie(req)
         .ok_or((401, "UNAUTHORIZED", "Missing authentication token".to_string()))?;
 
+    let is_rider_session = token.starts_with("rider:");
     let (firebase_uid, _token_email, _token_verified) = if token.starts_with("partner:") {
         verify_partner_session_token(&token, env).await?
-    } else if token.starts_with("rider:") {
+    } else if is_rider_session {
         verify_rider_session_token(&token, env).await?
     } else {
         verify_firebase_or_dev_token(&token, env).await?
@@ -96,8 +97,12 @@ pub async fn authenticate_request(req: &Request, env: &Env) -> std::result::Resu
     }
 
     let role_str = val_str(row.get("role"));
-    let role = UserRole::from_db(&role_str)
-        .ok_or((403, "INVALID_ROLE", format!("Unsupported role: {role_str}")))?;
+    let role = if is_rider_session {
+        UserRole::Rider
+    } else {
+        UserRole::from_db(&role_str)
+            .ok_or((403, "INVALID_ROLE", format!("Unsupported role: {role_str}")))?
+    };
     let user_id = val_str(row.get("id"));
 
     let mut restaurant_id = None;

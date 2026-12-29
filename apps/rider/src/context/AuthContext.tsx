@@ -26,11 +26,29 @@ function storeUser(u: User | null): void {
   }
 }
 
+export interface RiderRegisterPayload {
+  fullName: string;
+  email: string;
+  phone: string;
+  riderCode: string;
+  vehicleType: string;
+  makeModel?: string;
+  plateNumber?: string;
+  rcNumber?: string;
+  rcImageUrl?: string;
+  dlNumber?: string;
+  dlImageUrl?: string;
+  panNumber?: string;
+  panImageUrl?: string;
+  aadhaarNumber?: string;
+  aadhaarImageUrl?: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
-  login: (fullName: string, phone: string, riderCode: string) => Promise<void>;
-  registerSelf: (fullName: string, phone: string, riderCode: string, vehicleType: string) => Promise<string>;
+  login: (emailOrPhone: string, password: string) => Promise<void>;
+  registerSelf: (payload: RiderRegisterPayload) => Promise<string>;
   logout: () => Promise<void>;
 }
 
@@ -72,7 +90,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void loadRider().finally(() => setLoading(false));
   }, []);
 
-  const login = async (fullName: string, phone: string, riderCode: string) => {
+  const login = async (emailOrPhone: string, password: string) => {
+    const trimmed = emailOrPhone.trim();
+    const isEmail = trimmed.includes('@');
     const res = await apiClient.post<{
       token: string;
       user_id: string;
@@ -82,11 +102,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: User['role'];
       rider_id: string;
       status: User['status'];
-    }>('/api/v1/auth/rider-login-code', {
-      full_name: fullName.trim(),
-      phone: phone.trim(),
-      rider_code: riderCode.trim(),
-    });
+    }>(
+      '/api/v1/auth/rider-login-code',
+      isEmail
+        ? { email: trimmed.toLowerCase(), password: password.trim() }
+        : { phone: trimmed, rider_code: password.trim() }
+    );
     if (res.data) {
       setRiderToken(res.data.token);
       const nextUser: User = {
@@ -107,12 +128,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const registerSelf = async (fullName: string, phone: string, riderCode: string, vehicleType: string) => {
+  const registerSelf = async (payload: RiderRegisterPayload) => {
     const res = await apiClient.post<{ message?: string }>('/api/v1/auth/rider-register', {
-      full_name: fullName.trim(),
-      phone: phone.trim(),
-      rider_code: riderCode.trim(),
-      vehicle_type: vehicleType,
+      full_name: payload.fullName.trim(),
+      email: payload.email.trim().toLowerCase(),
+      phone: payload.phone.trim(),
+      rider_code: payload.riderCode.trim(),
+      vehicle_type: payload.vehicleType,
+      make_model: payload.makeModel?.trim() || '',
+      plate_number: payload.plateNumber?.trim().toUpperCase() || '',
+      rc_number: payload.rcNumber?.trim().toUpperCase() || '',
+      rc_image_url: payload.rcImageUrl || '',
+      dl_number: payload.dlNumber?.trim().toUpperCase() || '',
+      dl_image_url: payload.dlImageUrl || '',
+      pan_number: payload.panNumber?.trim().toUpperCase() || '',
+      pan_image_url: payload.panImageUrl || '',
+      aadhaar_number: payload.aadhaarNumber?.trim() || '',
+      aadhaar_image_url: payload.aadhaarImageUrl || '',
     });
     return res.data?.message || 'Application submitted. Awaiting admin approval.';
   };

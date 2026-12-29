@@ -616,10 +616,42 @@ pub async fn list_all_riders(req: Request, env: &Env) -> Result<Response> {
         return json_err(s, c, &m);
     }
     let db = get_d1(env)?;
-    let res = db
-        .prepare("SELECT r.*, u.full_name, u.email, u.phone FROM riders r JOIN users u ON r.user_id = u.id ORDER BY r.created_at DESC")
+    let enriched = db
+        .prepare(
+            "SELECT r.*, u.full_name, u.email, u.phone,
+                    rv.vehicle_type, rv.make_model, rv.plate_number,
+                    k.rc_number, k.rc_image_url,
+                    k.dl_number, k.dl_image_url,
+                    k.pan_number, k.pan_image_url,
+                    k.aadhaar_number, k.aadhaar_image_url,
+                    k.verification_status as kyc_status
+             FROM riders r
+             JOIN users u ON r.user_id = u.id
+             LEFT JOIN rider_vehicles rv ON rv.rider_id = r.id AND rv.is_active = 1
+             LEFT JOIN rider_kyc_documents k ON k.rider_id = r.id
+             WHERE u.firebase_uid NOT LIKE 'deleted_%'
+               AND u.email NOT LIKE '%@deleted.invalid'
+             ORDER BY r.created_at DESC",
+        )
         .all()
-        .await?;
+        .await;
+    let res = match enriched {
+        Ok(r) => r,
+        Err(_) => {
+            db.prepare(
+                "SELECT r.*, u.full_name, u.email, u.phone,
+                        rv.vehicle_type, rv.make_model, rv.plate_number
+                 FROM riders r
+                 JOIN users u ON r.user_id = u.id
+                 LEFT JOIN rider_vehicles rv ON rv.rider_id = r.id AND rv.is_active = 1
+                 WHERE u.firebase_uid NOT LIKE 'deleted_%'
+                   AND u.email NOT LIKE '%@deleted.invalid'
+                 ORDER BY r.created_at DESC",
+            )
+            .all()
+            .await?
+        }
+    };
     json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
 }
 
@@ -751,6 +783,164 @@ pub async fn update_rider_admin(mut req: Request, env: &Env, rider_id: &str) -> 
     }
     write_audit(&db, &user.id, user.role.as_str(), "UPDATE_RIDER", "RIDER", rider_id, serde_json::json!({ "status": body.status, "approval_status": body.approval_status })).await;
     json_ok(serde_json::json!({ "updated": true }), 200)
+}
+
+pub async fn delete_rider_admin(req: Request, env: &Env, rider_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+
+    let row = db
+        .prepare("SELECT r.id, r.user_id, u.firebase_uid, u.email, u.role FROM riders r JOIN users u ON r.user_id = u.id WHERE r.id = ?1 LIMIT 1")
+        .bind(&[rider_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(row) = row else {
+        return json_err(404, "NOT_FOUND", "Rider not found");
+    };
+    let user_id = row
+        .get("user_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let orig_firebase_uid = row
+        .get("firebase_uid")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let user_role = row
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("RIDER")
+        .to_string();
+    let is_rider_only_user = user_role == "RIDER";
+
+    // Block deletion if rider has an active delivery in progress
+    let active_orders = db
+        .prepare("SELECT COUNT(*) as cnt FROM orders WHERE rider_id = ?1 AND status IN ('RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY')")
+        .bind(&[rider_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let active_cnt = active_orders
+        .and_then(|m| m.get("cnt").and_then(|v| v.as_i64()))
+        .unwrap_or(0);
+    if active_cnt > 0 {
+        return json_err(
+            409,
+            "ACTIVE_DELIVERY_EXISTS",
+            "Cannot delete rider while an active delivery is in progress.",
+        );
+    }
+
+    // Best-effort cleanup of rider-owned auxiliary records
+    let _ = db
+        .prepare("DELETE FROM rider_kyc_documents WHERE rider_id = ?1")
+        .bind(&[rider_id.into()])?
+        .run()
+        .await;
+    let _ = db
+        .prepare("DELETE FROM rider_vehicles WHERE rider_id = ?1")
+        .bind(&[rider_id.into()])?
+        .run()
+        .await;
+    if !user_id.is_empty() {
+        let _ = db
+            .prepare("DELETE FROM device_tokens WHERE user_id = ?1")
+            .bind(&[user_id.clone().into()])?
+            .run()
+            .await;
+        let _ = db
+            .prepare("DELETE FROM notification_preferences WHERE user_id = ?1")
+            .bind(&[user_id.clone().into()])?
+            .run()
+            .await;
+        let _ = db
+            .prepare("DELETE FROM notification_outbox WHERE user_id = ?1")
+            .bind(&[user_id.clone().into()])?
+            .run()
+            .await;
+        let _ = db
+            .prepare("DELETE FROM notifications WHERE user_id = ?1")
+            .bind(&[user_id.clone().into()])?
+            .run()
+            .await;
+        let _ = db
+            .prepare("DELETE FROM support_tickets WHERE user_id = ?1")
+            .bind(&[user_id.clone().into()])?
+            .run()
+            .await;
+    }
+
+    // Hard-delete rider row; fall back to anonymize/suspend if historical orders/earnings reference it
+    let now = now_utc();
+    let rider_hard_deleted = db
+        .prepare("DELETE FROM riders WHERE id = ?1")
+        .bind(&[rider_id.into()])?
+        .run()
+        .await
+        .is_ok();
+    if !rider_hard_deleted {
+        let _ = db
+            .prepare("UPDATE riders SET availability = 'OFFLINE', status = 'SUSPENDED', approval_status = 'REJECTED', login_code = NULL, login_code_hash = NULL, payout_account_summary = NULL, updated_at = ?1 WHERE id = ?2")
+            .bind(&[now.clone().into(), rider_id.into()])?
+            .run()
+            .await;
+    }
+
+    // Only delete/anonymize the shared users row & Firebase Auth if this is a Rider-only account.
+    // Dual Customer+Rider accounts keep their Customer login intact.
+    let mut user_hard_deleted = false;
+    let mut firebase_deleted = false;
+    if is_rider_only_user {
+        if !user_id.is_empty() {
+            user_hard_deleted = db
+                .prepare("DELETE FROM users WHERE id = ?1")
+                .bind(&[user_id.clone().into()])?
+                .run()
+                .await
+                .is_ok();
+            if !user_hard_deleted {
+                let deleted_uid = format!("deleted_{user_id}");
+                let deleted_email = format!("deleted_{user_id}@deleted.invalid");
+                let _ = db
+                    .prepare("UPDATE users SET firebase_uid = ?1, email = ?2, full_name = 'Deleted Rider', phone = NULL, status = 'SUSPENDED', updated_at = ?3 WHERE id = ?4")
+                    .bind(&[deleted_uid.into(), deleted_email.into(), now.into(), user_id.into()])?
+                    .run()
+                    .await;
+            }
+        }
+        firebase_deleted =
+            crate::notifications::firebase_auth::delete_firebase_auth_user(env, &orig_firebase_uid)
+                .await;
+    }
+
+    write_audit(
+        &db,
+        &user.id,
+        user.role.as_str(),
+        "DELETE_RIDER",
+        "RIDER",
+        rider_id,
+        serde_json::json!({
+            "hard_deleted": rider_hard_deleted && user_hard_deleted,
+            "firebase_deleted": firebase_deleted
+        }),
+    )
+    .await;
+
+    json_ok(
+        serde_json::json!({
+            "deleted": true,
+            "hard_deleted": rider_hard_deleted && user_hard_deleted,
+            "firebase_deleted": firebase_deleted
+        }),
+        200,
+    )
 }
 
 #[derive(Deserialize)]

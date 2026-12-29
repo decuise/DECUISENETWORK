@@ -785,32 +785,115 @@ export const AdminRestaurantsPage: React.FC = () => {
 
 export const AdminRidersPage: React.FC = () => {
   const [riders, setRiders] = useState<Array<Record<string, unknown>>>([]);
+  const [loading, setLoading] = useState(true);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [riderTab, setRiderTab] = useState<'ACTIVE' | 'NEW_APPLICATIONS'>('ACTIVE');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'PENDING' | 'SUSPENDED'>('ALL');
+  const [selectedRider, setSelectedRider] = useState<Record<string, unknown> | null>(null);
+  const [riderToDelete, setRiderToDelete] = useState<Record<string, unknown> | null>(null);
+  const [deletingRider, setDeletingRider] = useState(false);
+  const [deleteErr, setDeleteErr] = useState('');
+  const [supaDocs, setSupaDocs] = useState<Array<{ doc_type: string; doc_number?: string; public_url: string }>>([]);
+
+  useEffect(() => {
+    setSupaDocs([]);
+    if (!selectedRider) return;
+    const phoneDigits = String(selectedRider.phone || '').replace(/\D/g, '').slice(-10);
+    if (phoneDigits.length < 10) return;
+    const supaUrl = 'https://fyyilfwujicikshqfcul.supabase.co';
+    const supaKey =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ5eWlsZnd1amljaWtzaHFmY3VsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI4NTI5NDgsImV4cCI6MjA4ODQyODk0OH0.tBOFhir3vOME-Lc_O2KDqmS-w6ksamIviIXYKBZgev4';
+    fetch(
+      `${supaUrl}/rest/v1/rider_documents?rider_phone=eq.${phoneDigits}&order=created_at.desc`,
+      { headers: { apikey: supaKey, Authorization: `Bearer ${supaKey}` } }
+    )
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: Array<{ doc_type: string; doc_number?: string; public_url: string }>) => {
+        if (Array.isArray(rows)) setSupaDocs(rows);
+      })
+      .catch(() => {});
+  }, [selectedRider]);
+
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [riderCode, setRiderCode] = useState('');
   const [vehicleType, setVehicleType] = useState('SCOOTER');
+  const [creating, setCreating] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const load = () => apiClient.get<Array<Record<string, unknown>>>('/api/v1/admin/riders').then((r) => setRiders(r.data ?? []));
-  useEffect(() => { void load(); }, []);
+  const confirmDeleteRider = async () => {
+    if (!riderToDelete) return;
+    const id = String(riderToDelete.id);
+    const name = String(riderToDelete.full_name || 'Rider');
+    setDeleteErr('');
+    setError('');
+    setMessage('');
+    setDeletingRider(true);
+    try {
+      const res = await apiClient.delete<{ deleted?: boolean; firebase_deleted?: boolean }>(
+        `/api/v1/admin/riders/${id}`
+      );
+      const fbNote = res.data?.firebase_deleted
+        ? ' (also removed from Firebase Auth)'
+        : '';
+      setMessage(`Rider "${name}" deleted successfully${fbNote}.`);
+      setRiderToDelete(null);
+      if (selectedRider && String(selectedRider.id) === id) setSelectedRider(null);
+      await load();
+    } catch (err) {
+      setDeleteErr(err instanceof Error ? err.message : 'Failed to delete rider.');
+    } finally {
+      setDeletingRider(false);
+    }
+  };
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const r = await apiClient.get<Array<Record<string, unknown>>>('/api/v1/admin/riders');
+      const visible = (r.data ?? []).filter((row) => {
+        const email = String(row.email || '').toLowerCase();
+        const name = String(row.full_name || '').trim().toLowerCase();
+        return !email.endsWith('@deleted.invalid') && name !== 'deleted rider';
+      });
+      setRiders(visible);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const generateCode = () => {
+    const num = Math.floor(1000 + Math.random() * 9000);
+    setRiderCode(String(num));
+  };
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setMessage('');
+    setCreating(true);
     try {
       await apiClient.post('/api/v1/admin/riders', {
-        full_name: fullName,
-        phone,
-        rider_code: riderCode,
+        full_name: fullName.trim(),
+        phone: phone.trim(),
+        rider_code: riderCode.trim(),
         vehicle_type: vehicleType,
       });
-      setMessage(`Rider "${fullName}" provisioned & activated with code ${riderCode}.`);
-      setFullName(''); setPhone(''); setRiderCode('');
+      setMessage(`Rider "${fullName.trim()}" provisioned & activated with code ${riderCode.trim()}.`);
+      setFullName('');
+      setPhone('');
+      setRiderCode('');
+      setShowAddForm(false);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to provision rider');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -818,143 +901,902 @@ export const AdminRidersPage: React.FC = () => {
     setError('');
     setMessage('');
     await apiClient.post('/api/v1/admin/riders/bulk-approval', { action, source: 'ALL' });
-    setMessage(action === 'APPROVE_ALL' ? 'All pending rider applications approved.' : 'All pending rider applications rejected.');
+    setMessage(
+      action === 'APPROVE_ALL'
+        ? 'All pending rider applications approved.'
+        : 'All pending rider applications rejected.'
+    );
     await load();
   };
 
   const pendingRiders = riders.filter((r) => String(r.approval_status) === 'PENDING');
+  const activeTabRiders = riders.filter((r) => String(r.approval_status) !== 'PENDING');
+  const onlineRiders = activeTabRiders.filter((r) => String(r.availability).toUpperCase() === 'ONLINE');
+  const totalDeliveries = riders.reduce((sum, r) => sum + (Number(r.total_deliveries) || 0), 0);
+
+  const q = query.trim().toLowerCase();
+  const filteredRiders = activeTabRiders.filter((r) => {
+    const avail = String(r.availability || '').toUpperCase();
+    const status = String(r.status || '').toUpperCase();
+
+    if (filter === 'ONLINE' && avail !== 'ONLINE') return false;
+    if (filter === 'OFFLINE' && avail === 'ONLINE') return false;
+    if (filter === 'SUSPENDED' && status !== 'SUSPENDED') return false;
+
+    if (!q) return true;
+    return (
+      String(r.full_name || '').toLowerCase().includes(q) ||
+      String(r.phone || '').toLowerCase().includes(q) ||
+      String(r.login_code || '').toLowerCase().includes(q)
+    );
+  });
+
+  const availBadge = (val: string) => {
+    const u = val.toUpperCase();
+    if (u === 'ONLINE') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-bold">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          ONLINE
+        </span>
+      );
+    }
+    if (u === 'ON_DELIVERY' || u === 'BUSY') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 font-label text-[10px] font-bold">
+          <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse" />
+          {u.replace(/_/g, ' ')}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface-subtle text-muted-text border border-brand-light font-label text-[10px] font-bold">
+        OFFLINE
+      </span>
+    );
+  };
 
   return (
-    <div className="flex flex-col gap-6">
-      <form onSubmit={create} className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-4 gap-3">
-        <h2 className="md:col-span-4 font-headline text-headline-sm text-brand-dark">Add &amp; Activate Rider</h2>
-        <input placeholder="Rider Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
-        <input placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
-        <input placeholder="Rider Code (min 4 chars)" value={riderCode} onChange={(e) => setRiderCode(e.target.value)} minLength={4} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md font-mono" />
-        <select value={vehicleType} onChange={(e) => setVehicleType(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md">
-          <option value="SCOOTER">Scooter</option>
-          <option value="BICYCLE">Bicycle</option>
-          <option value="MOTORCYCLE">Motorcycle</option>
-          <option value="CAR">Car</option>
-        </select>
-        {error && <p className="md:col-span-4 font-body text-body-sm text-error">{error}</p>}
-        {message && <p className="md:col-span-4 font-body text-body-sm text-success">{message}</p>}
-        <div className="md:col-span-4">
-          <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Provision &amp; Activate Rider</button>
-        </div>
-      </form>
+    <div className="flex flex-col gap-5">
+      {/* Top Switch Tabs: Active Riders vs New Applications */}
+      <div className="inline-flex items-center gap-1.5 bg-surface border border-brand-light rounded-2xl p-1.5 w-fit shadow-sm">
+        <button
+          type="button"
+          onClick={() => setRiderTab('ACTIVE')}
+          className={`px-4 py-2 rounded-xl font-label text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+            riderTab === 'ACTIVE'
+              ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+              : 'text-brand-dark hover:bg-surface-subtle'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[17px]">two_wheeler</span>
+          <span>Active Riders ({activeTabRiders.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setRiderTab('NEW_APPLICATIONS')}
+          className={`px-4 py-2 rounded-xl font-label text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+            riderTab === 'NEW_APPLICATIONS'
+              ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+              : 'text-brand-dark hover:bg-surface-subtle'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[17px]">person_add</span>
+          <span>New Applications ({pendingRiders.length})</span>
+        </button>
+      </div>
 
-      {pendingRiders.length > 0 && (
-        <div className="bg-surface border border-brand-orange/40 rounded-xl p-gutter-lg overflow-x-auto">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Pending Rider Approvals ({pendingRiders.length})</h2>
-              <p className="font-body text-body-sm text-muted-text">Riders who joined from outside and await admin approval.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void bulkAction('APPROVE_ALL')}
-                className="px-4 py-2 rounded-full bg-success text-white font-label text-label-md"
-              >
-                Approve All
-              </button>
-              <button
-                type="button"
-                onClick={() => void bulkAction('REJECT_ALL')}
-                className="px-4 py-2 rounded-full bg-error text-white font-label text-label-md"
-              >
-                Reject All
-              </button>
-            </div>
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Total Riders</span>
+            <span className="material-symbols-outlined text-[18px] text-brand-orange">two_wheeler</span>
           </div>
-          <table className="w-full text-left font-body text-body-md">
-            <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-              <tr><th className="p-3">Name</th><th className="p-3">Phone</th><th className="p-3">Rider Code</th><th className="p-3">Source</th><th className="p-3">Action</th></tr>
-            </thead>
-            <tbody>
-              {pendingRiders.map((r) => (
-                <tr key={String(r.id)} className="border-b border-brand-light">
-                  <td className="p-3 font-semibold">{String(r.full_name)}</td>
-                  <td className="p-3">{String(r.phone || '—')}</td>
-                  <td className="p-3 font-mono text-mono-sm">{String(r.login_code || '—')}</td>
-                  <td className="p-3">
-                    <span className="px-2.5 py-0.5 rounded-full bg-purple-tint text-on-purple-tint font-label text-label-sm">
-                      {String(r.source) === 'SELF_SIGNUP' ? 'External Join' : String(r.source || 'ADMIN')}
-                    </span>
-                  </td>
-                  <td className="p-3 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'APPROVED' }).then(load)}
-                      className="px-3.5 py-1 rounded-full bg-success text-white font-label text-label-sm"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'REJECTED' }).then(load)}
-                      className="px-3.5 py-1 rounded-full bg-error text-white font-label text-label-sm"
-                    >
-                      Reject
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="font-headline text-2xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {riders.length}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Registered partners</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Online Now</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+          </div>
+          <div className="font-headline text-2xl font-bold text-emerald-700 tabular-nums mt-1.5">
+            {onlineRiders.length}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Ready for dispatch</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Pending Approvals</span>
+            <span className="material-symbols-outlined text-[18px] text-amber-600">pending_actions</span>
+          </div>
+          <div className="font-headline text-2xl font-bold text-amber-700 tabular-nums mt-1.5">
+            {pendingRiders.length}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Awaiting review</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Total Deliveries</span>
+            <span className="material-symbols-outlined text-[18px] text-brand-orange">local_shipping</span>
+          </div>
+          <div className="font-headline text-2xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {totalDeliveries}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Completed trips</div>
+        </div>
+      </div>
+
+      {/* Feedback Banners */}
+      {message && (
+        <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-label text-xs font-semibold">
+          <span className="material-symbols-outlined text-[16px]">check_circle</span>
+          <span>{message}</span>
+        </div>
+      )}
+      {error && (
+        <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-label text-xs font-semibold">
+          <span className="material-symbols-outlined text-[16px]">error</span>
+          <span>{error}</span>
         </div>
       )}
 
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-        <h2 className="font-headline text-headline-sm text-brand-dark mb-4">All Riders</h2>
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr><th className="p-3">Name</th><th className="p-3">Phone</th><th className="p-3">Rider Code</th><th className="p-3">Availability</th><th className="p-3">Deliveries</th><th className="p-3">Approval</th><th className="p-3">Status</th><th className="p-3">Action</th></tr>
-          </thead>
-          <tbody>
-            {riders.map((r) => (
-              <tr key={String(r.id)} className="border-b border-brand-light">
-                <td className="p-3 font-semibold">{String(r.full_name)}</td>
-                <td className="p-3">{String(r.phone || '—')}</td>
-                <td className="p-3 font-mono text-mono-sm">{String(r.login_code || '—')}</td>
-                <td className="p-3">{String(r.availability)}</td>
-                <td className="p-3 tabular-nums">{String(r.total_deliveries)}</td>
-                <td className="p-3">{String(r.approval_status || 'APPROVED')}</td>
-                <td className="p-3">{String(r.status)}</td>
-                <td className="p-3 flex items-center gap-2">
-                  {String(r.approval_status) === 'PENDING' ? (
+      {/* Collapsible Add & Activate Rider Form */}
+      {showAddForm && (
+        <form
+          onSubmit={create}
+          className="bg-surface border border-brand-orange/30 rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-4"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-brand-light pb-3">
+            <div>
+              <h2 className="font-headline text-base font-bold text-brand-dark">Provision &amp; Activate New Rider</h2>
+              <p className="text-xs text-muted-text mt-0.5">
+                Creates an immediately approved delivery partner login using name, phone &amp; rider code.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="w-8 h-8 rounded-full bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-brand-dark"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Rider Full Name *</label>
+              <input
+                placeholder="e.g. Ravi Kumar"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Phone Number *</label>
+              <input
+                placeholder="10-digit mobile number"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm font-mono text-brand-dark focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="font-label text-xs font-semibold text-brand-dark">Rider Code (min 4) *</label>
+                <button
+                  type="button"
+                  onClick={generateCode}
+                  className="text-[11px] font-label font-bold text-brand-orange hover:underline"
+                >
+                  Generate
+                </button>
+              </div>
+              <input
+                placeholder="e.g. 4821"
+                value={riderCode}
+                onChange={(e) => setRiderCode(e.target.value)}
+                minLength={4}
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm font-mono text-brand-dark focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Vehicle Type *</label>
+              <select
+                value={vehicleType}
+                onChange={(e) => setVehicleType(e.target.value)}
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+              >
+                <option value="SCOOTER">Scooter</option>
+                <option value="MOTORCYCLE">Motorcycle</option>
+                <option value="BICYCLE">Bicycle</option>
+                <option value="CAR">Car</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 pt-1">
+            <button
+              type="submit"
+              disabled={creating}
+              className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
+            >
+              {creating ? 'Provisioning...' : 'Provision & Activate Rider'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-4 py-2.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* NEW APPLICATIONS TAB */}
+      {riderTab === 'NEW_APPLICATIONS' && (
+        <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">
+                New Applications ({pendingRiders.length})
+              </h2>
+              <p className="text-xs text-muted-text mt-0.5">
+                Delivery partners who signed up externally and await admin approval.
+              </p>
+            </div>
+            {pendingRiders.length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void bulkAction('APPROVE_ALL')}
+                  className="px-4 py-1.5 rounded-full bg-emerald-600 text-white font-label text-xs font-bold hover:brightness-110"
+                >
+                  Approve All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void bulkAction('REJECT_ALL')}
+                  className="px-4 py-1.5 rounded-full bg-red-600 text-white font-label text-xs font-bold hover:brightness-110"
+                >
+                  Reject All
+                </button>
+              </div>
+            )}
+          </div>
+
+          {pendingRiders.length === 0 ? (
+            <div className="py-12 text-center flex flex-col items-center gap-2">
+              <span className="w-12 h-12 rounded-full bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+                <span className="material-symbols-outlined text-[24px]">how_to_reg</span>
+              </span>
+              <div className="font-headline text-sm font-bold text-brand-dark mt-1">
+                No pending rider applications
+              </div>
+              <p className="text-xs text-muted-text">
+                New rider signups will appear here for review and approval.
+              </p>
+            </div>
+          ) : (
+            <table className="w-full text-left font-body text-sm">
+              <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+                <tr>
+                  <th className="py-3 px-3">Rider</th>
+                  <th className="py-3 px-3">Phone</th>
+                  <th className="py-3 px-3">Source</th>
+                  <th className="py-3 px-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-brand-light/70">
+                {pendingRiders.map((r) => (
+                  <tr key={String(r.id)} className="hover:bg-surface-subtle/60 transition-colors">
+                    <td className="py-3 px-3 font-semibold text-brand-dark">{String(r.full_name)}</td>
+                    <td className="py-3 px-3 font-mono text-xs">{String(r.phone || '—')}</td>
+                    <td className="py-3 px-3">
+                      <span className="px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 font-label text-[10px] font-bold">
+                        {String(r.source) === 'SELF_SIGNUP' ? 'External Join' : String(r.source || 'ADMIN')}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRider(r)}
+                          className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-[11px] font-semibold text-brand-dark hover:border-brand-orange"
+                        >
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'APPROVED' }).then(load)}
+                          className="px-3.5 py-1 rounded-full bg-emerald-600 text-white font-label text-xs font-bold"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'REJECTED' }).then(load)}
+                          className="px-3.5 py-1 rounded-full bg-red-600 text-white font-label text-xs font-bold"
+                        >
+                          Reject
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteErr('');
+                            setRiderToDelete(r);
+                          }}
+                          className="px-3 py-1 rounded-full bg-red-50 text-red-700 border border-red-200 font-label text-[11px] font-bold hover:bg-red-600 hover:text-white transition-colors"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+      )}
+
+      {/* ACTIVE RIDERS TAB */}
+      {riderTab === 'ACTIVE' && (
+      <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">
+              Active Riders ({activeTabRiders.length})
+            </h2>
+            <p className="text-xs text-muted-text mt-0.5">
+              Monitor live rider availability, completed trips, login codes, and account status.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search name, phone or code..."
+              className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark w-52 focus:outline-none focus:border-brand-orange"
+            />
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-3.5 py-1.5 rounded-full border border-brand-light text-xs font-label font-semibold text-brand-dark hover:bg-surface-subtle"
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setError('');
+                setMessage('');
+              }}
+              className="px-4 py-1.5 rounded-full bg-brand-orange text-white font-label text-xs font-bold shadow-sm hover:opacity-95 inline-flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px]">person_add</span>
+              <span>Add Rider</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Pills */}
+        <div className="flex flex-wrap gap-2 mb-4">
+          {([
+            { k: 'ALL', label: `All (${activeTabRiders.length})` },
+            { k: 'ONLINE', label: `Online (${onlineRiders.length})` },
+            { k: 'OFFLINE', label: `Offline (${activeTabRiders.length - onlineRiders.length})` },
+            { k: 'SUSPENDED', label: `Suspended (${activeTabRiders.filter((r) => String(r.status).toUpperCase() === 'SUSPENDED').length})` },
+          ] as const).map((t) => (
+            <button
+              key={t.k}
+              type="button"
+              onClick={() => setFilter(t.k)}
+              className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                filter === t.k
+                  ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                  : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-body text-sm">
+            <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+              <tr>
+                <th className="py-3 px-3">Rider</th>
+                <th className="py-3 px-3">Phone</th>
+                <th className="py-3 px-3">Availability</th>
+                <th className="py-3 px-3 text-center">Deliveries</th>
+                <th className="py-3 px-3">Approval</th>
+                <th className="py-3 px-3">Status</th>
+                <th className="py-3 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-brand-light/70">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-muted-text">
+                    Loading riders...
+                  </td>
+                </tr>
+              ) : filteredRiders.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-muted-text">
+                    No riders match this filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredRiders.map((r) => {
+                  const id = String(r.id);
+                  const name = String(r.full_name || 'Rider');
+                  const initials =
+                    name
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((p) => p[0]?.toUpperCase() || '')
+                      .join('') || 'R';
+                  const ph = String(r.phone || '').trim();
+                  const appr = String(r.approval_status || 'APPROVED').toUpperCase();
+                  const status = String(r.status || 'ACTIVE').toUpperCase();
+
+                  return (
+                    <tr key={id} className="hover:bg-surface-subtle/60 transition-colors">
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-full bg-brand-orange/10 text-brand-orange font-label text-xs font-bold inline-flex items-center justify-center shrink-0">
+                            {initials}
+                          </span>
+                          <div>
+                            <div className="font-label text-sm font-bold text-brand-dark">{name}</div>
+                            <div className="text-[10px] text-muted-text uppercase">
+                              {String(r.vehicle_type || 'SCOOTER')}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {ph ? (
+                          <a
+                            href={`tel:${ph.replace(/[^\d+]/g, '')}`}
+                            className="font-mono text-xs text-brand-dark hover:text-brand-orange"
+                          >
+                            {ph}
+                          </a>
+                        ) : (
+                          <span className="text-xs text-muted-text">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">{availBadge(String(r.availability || 'OFFLINE'))}</td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <span className="px-2.5 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-bold text-brand-dark tabular-nums">
+                          {String(r.total_deliveries ?? 0)}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase ${
+                            appr === 'APPROVED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : appr === 'PENDING'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
+                        >
+                          {appr}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase ${
+                            status === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
+                        >
+                          {status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRider(r)}
+                            className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-[11px] font-semibold text-brand-dark hover:border-brand-orange"
+                          >
+                            Details
+                          </button>
+                          {appr === 'PENDING' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void apiClient.put(`/api/v1/admin/riders/${id}`, { approval_status: 'APPROVED' }).then(load)}
+                                className="px-3 py-1 rounded-full bg-emerald-600 text-white font-label text-[11px] font-bold"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void apiClient.put(`/api/v1/admin/riders/${id}`, { approval_status: 'REJECTED' }).then(load)}
+                                className="px-3 py-1 rounded-full bg-red-600 text-white font-label text-[11px] font-bold"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void apiClient
+                                  .put(`/api/v1/admin/riders/${id}`, {
+                                    status: status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
+                                  })
+                                  .then(load)
+                              }
+                              className={`px-3 py-1 rounded-full border font-label text-[11px] font-bold ${
+                                status === 'ACTIVE'
+                                  ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-600 hover:text-white'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-600 hover:text-white'
+                              }`}
+                            >
+                              {status === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteErr('');
+                              setRiderToDelete(r);
+                            }}
+                            className="px-3 py-1 rounded-full bg-red-600/10 text-red-700 border border-red-200 font-label text-[11px] font-bold hover:bg-red-600 hover:text-white transition-colors"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      )}
+
+      {/* Rider Details & Uploaded KYC Documents Modal */}
+      {selectedRider && (() => {
+        const sr = selectedRider;
+        const isPending = String(sr.approval_status || '').toUpperCase() === 'PENDING';
+        const isActive = String(sr.status || '').toUpperCase() === 'ACTIVE';
+        const rawEmail = String(sr.email || '').trim();
+        const displayEmail = rawEmail && !rawEmail.endsWith('@decuise.rider') ? rawEmail : '—';
+        const findSupaDoc = (type: string) => supaDocs.find((d) => d.doc_type?.toLowerCase() === type);
+        const kycDocs = [
+          {
+            title: 'Driving License (DL)',
+            icon: 'badge',
+            number: String(sr.dl_number || findSupaDoc('dl')?.doc_number || '').trim(),
+            url: String(sr.dl_image_url || findSupaDoc('dl')?.public_url || '').trim(),
+          },
+          {
+            title: 'Vehicle RC',
+            icon: 'description',
+            number: String(sr.rc_number || findSupaDoc('rc')?.doc_number || '').trim(),
+            url: String(sr.rc_image_url || findSupaDoc('rc')?.public_url || '').trim(),
+          },
+          {
+            title: 'PAN Card',
+            icon: 'credit_card',
+            number: String(sr.pan_number || findSupaDoc('pan')?.doc_number || '').trim(),
+            url: String(sr.pan_image_url || findSupaDoc('pan')?.public_url || '').trim(),
+          },
+          {
+            title: 'Aadhaar Card',
+            icon: 'fingerprint',
+            number: String(sr.aadhaar_number || findSupaDoc('aadhaar')?.doc_number || '').trim(),
+            url: String(sr.aadhaar_image_url || findSupaDoc('aadhaar')?.public_url || '').trim(),
+          },
+        ];
+
+        return (
+          <div
+            className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            onClick={() => setSelectedRider(null)}
+          >
+            <div
+              className="bg-surface w-full max-w-2xl max-h-[90vh] rounded-3xl border border-brand-light shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 border-b border-brand-light bg-surface-subtle/60 flex items-center justify-between gap-2 shrink-0">
+                <div>
+                  <div className="font-headline text-lg font-bold text-brand-dark">
+                    {String(sr.full_name || 'Rider Details')}
+                  </div>
+                  <div className="text-[11px] text-muted-text font-mono mt-0.5">{String(sr.id)}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRider(null)}
+                  className="w-8 h-8 rounded-full bg-surface border border-brand-light inline-flex items-center justify-center text-brand-dark"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto flex flex-col gap-5 text-xs">
+                {/* Identity & Contact */}
+                <div>
+                  <div className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text mb-2">
+                    Identity &amp; Contact
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                      <div className="text-[10px] font-label uppercase text-muted-text">Full Name</div>
+                      <div className="font-semibold text-brand-dark mt-0.5">{String(sr.full_name || '—')}</div>
+                    </div>
+                    <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                      <div className="text-[10px] font-label uppercase text-muted-text">Phone Number</div>
+                      <div className="font-mono font-bold text-brand-dark mt-0.5">
+                        {sr.phone ? (
+                          <a href={`tel:${String(sr.phone).replace(/[^\d+]/g, '')}`} className="hover:text-brand-orange">
+                            {String(sr.phone)}
+                          </a>
+                        ) : (
+                          '—'
+                        )}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                      <div className="text-[10px] font-label uppercase text-muted-text">Email</div>
+                      <div className="font-semibold text-brand-dark truncate mt-0.5">{displayEmail}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vehicle & Stats */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                    <div className="text-[10px] font-label uppercase text-muted-text">Vehicle Type</div>
+                    <div className="font-semibold text-brand-dark mt-0.5">{String(sr.vehicle_type || '—')}</div>
+                  </div>
+                  <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                    <div className="text-[10px] font-label uppercase text-muted-text">Make / Plate</div>
+                    <div className="font-semibold text-brand-dark mt-0.5">
+                      {[sr.make_model, sr.plate_number].filter(Boolean).join(' · ') || '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                    <div className="text-[10px] font-label uppercase text-muted-text">Deliveries</div>
+                    <div className="font-headline text-sm font-bold text-brand-dark mt-0.5">
+                      {String(sr.total_deliveries ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                    <div className="text-[10px] font-label uppercase text-muted-text">Availability</div>
+                    <div className="mt-1">{availBadge(String(sr.availability || 'OFFLINE'))}</div>
+                  </div>
+                </div>
+
+                {/* Payout Account */}
+                <div className="rounded-xl bg-surface-subtle border border-brand-light p-3">
+                  <div className="text-[10px] font-label uppercase text-muted-text">Payout Account</div>
+                  <div className="font-semibold text-brand-dark break-all mt-0.5">
+                    {String(sr.payout_account_summary || 'Not added yet')}
+                  </div>
+                </div>
+
+                {/* Official Uploaded KYC Documents */}
+                <div>
+                  <div className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text mb-2">
+                    Uploaded Official Documents
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {kycDocs.map((doc) => (
+                      <div
+                        key={doc.title}
+                        className="rounded-2xl bg-surface-subtle border border-brand-light p-3.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="w-7 h-7 rounded-lg bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center">
+                              <span className="material-symbols-outlined text-[16px]">{doc.icon}</span>
+                            </span>
+                            <span className="font-headline text-xs font-bold text-brand-dark">{doc.title}</span>
+                          </div>
+                          {doc.url ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-bold">
+                              Uploaded
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-surface text-muted-text border border-brand-light font-label text-[10px]">
+                              Missing
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="text-[11px] text-muted-text">
+                          Number:{' '}
+                          <span className="font-mono font-bold text-brand-dark">
+                            {doc.number || 'Not provided'}
+                          </span>
+                        </div>
+
+                        {doc.url ? (
+                          <a
+                            href={doc.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group relative block rounded-xl overflow-hidden border border-brand-light bg-white"
+                          >
+                            <img
+                              src={doc.url}
+                              alt={doc.title}
+                              className="w-full h-36 object-cover group-hover:scale-[1.02] transition-transform"
+                            />
+                            <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-brand-dark/85 text-white font-label text-[10px] font-bold shadow">
+                              Open Full Size ↗
+                            </span>
+                          </a>
+                        ) : (
+                          <div className="h-24 rounded-xl border border-dashed border-brand-light bg-surface flex items-center justify-center text-[11px] text-muted-text">
+                            No document image uploaded
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 py-3.5 border-t border-brand-light bg-surface-subtle/50 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRider(null)}
+                  className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+                >
+                  Close
+                </button>
+                <div className="flex items-center gap-2">
+                  {isPending ? (
                     <>
                       <button
                         type="button"
-                        onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'APPROVED' }).then(load)}
-                        className="px-3.5 py-1 rounded-full bg-success text-white font-label text-label-sm"
+                        onClick={async () => {
+                          await apiClient.put(`/api/v1/admin/riders/${String(sr.id)}`, {
+                            approval_status: 'REJECTED',
+                          });
+                          setSelectedRider(null);
+                          await load();
+                        }}
+                        className="px-4 py-2 rounded-full bg-red-600 text-white font-label text-xs font-bold"
                       >
-                        Approve
+                        Reject
                       </button>
                       <button
                         type="button"
-                        onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { approval_status: 'REJECTED' }).then(load)}
-                        className="px-3.5 py-1 rounded-full bg-error text-white font-label text-label-sm"
+                        onClick={async () => {
+                          await apiClient.put(`/api/v1/admin/riders/${String(sr.id)}`, {
+                            approval_status: 'APPROVED',
+                          });
+                          setSelectedRider(null);
+                          await load();
+                        }}
+                        className="px-5 py-2 rounded-full bg-emerald-600 text-white font-label text-xs font-bold"
                       >
-                        Reject
+                        Approve Rider
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void apiClient.put(`/api/v1/admin/riders/${String(r.id)}`, { status: r.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' }).then(load)}
-                      className="px-3.5 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm"
+                      onClick={async () => {
+                        await apiClient.put(`/api/v1/admin/riders/${String(sr.id)}`, {
+                          status: isActive ? 'SUSPENDED' : 'ACTIVE',
+                        });
+                        setSelectedRider(null);
+                        await load();
+                      }}
+                      className={`px-5 py-2 rounded-full font-label text-xs font-bold text-white ${
+                        isActive ? 'bg-red-600' : 'bg-emerald-600'
+                      }`}
                     >
-                      {r.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                      {isActive ? 'Suspend Rider' : 'Activate Rider'}
                     </button>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteErr('');
+                      setRiderToDelete(sr);
+                    }}
+                    className="px-4 py-2 rounded-full bg-red-50 text-red-700 border border-red-200 font-label text-xs font-bold hover:bg-red-600 hover:text-white transition-colors"
+                  >
+                    Delete Account
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Delete Rider Confirmation Modal */}
+      {riderToDelete && (
+        <div
+          className="fixed inset-0 z-[1100] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingRider) setRiderToDelete(null);
+          }}
+        >
+          <div
+            className="bg-surface w-full max-w-md rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-full bg-red-50 text-red-600 border border-red-200 inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">delete_forever</span>
+              </span>
+              <div>
+                <h3 className="font-headline text-base font-bold text-brand-dark">
+                  Delete Rider Account?
+                </h3>
+                <p className="text-xs text-muted-text mt-1 leading-relaxed">
+                  You are about to permanently delete{' '}
+                  <strong className="text-brand-dark">
+                    {String(riderToDelete.full_name || 'this rider')}
+                  </strong>{' '}
+                  ({String(riderToDelete.phone || 'no phone')}). This removes their account,
+                  vehicles, KYC records, device tokens, and{' '}
+                  <strong className="text-brand-dark">Firebase Authentication</strong> user.
+                </p>
+              </div>
+            </div>
+
+            {deleteErr && (
+              <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-xs font-semibold">
+                {deleteErr}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deletingRider}
+                onClick={() => setRiderToDelete(null)}
+                className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingRider}
+                onClick={() => void confirmDeleteRider()}
+                className="px-5 py-2 rounded-full bg-red-600 text-white font-label text-xs font-bold hover:bg-red-700 disabled:opacity-60"
+              >
+                {deletingRider ? 'Deleting...' : 'Yes, Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

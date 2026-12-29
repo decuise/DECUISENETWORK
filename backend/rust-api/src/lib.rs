@@ -29,6 +29,8 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/v1/auth/check-email", |req, ctx| async move { routes::auth::check_email_exists(req, &ctx.env).await })
         .post_async("/api/v1/auth/send-email-otp", |req, ctx| async move { routes::auth::send_email_otp(req, &ctx.env).await })
         .post_async("/api/v1/auth/verify-email-otp", |req, ctx| async move { routes::auth::verify_email_otp(req, &ctx.env).await })
+        .post_async("/api/v1/auth/send-whatsapp-otp", |req, ctx| async move { routes::auth::send_whatsapp_otp(req, &ctx.env).await })
+        .post_async("/api/v1/auth/verify-whatsapp-otp", |req, ctx| async move { routes::auth::verify_whatsapp_otp(req, &ctx.env).await })
         .post_async("/api/v1/auth/partner-login-code", |req, ctx| async move { routes::restaurants::partner_login_with_code(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-register", |req, ctx| async move { routes::riders::rider_register_self(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-login-code", |req, ctx| async move { routes::riders::rider_login_with_code(req, &ctx.env).await })
@@ -181,6 +183,10 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .put_async("/api/v1/admin/riders/:id", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::admin::update_rider_admin(req, &ctx.env, id).await
+        })
+        .delete_async("/api/v1/admin/riders/:id", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::admin::delete_rider_admin(req, &ctx.env, id).await
         })
         .get_async("/api/v1/admin/customers", |req, ctx| async move { routes::admin::list_customers_admin(req, &ctx.env).await })
         .put_async("/api/v1/admin/customers/:id", |req, ctx| async move {

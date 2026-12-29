@@ -8,6 +8,7 @@ import { RiderShell } from '../components/RiderShell';
 import { RiderRouteMap } from '../components/RiderRouteMap';
 import { AvailableOrder, AvailableOrderCard } from '../components/AvailableOrderCard';
 import { useOrderAlertSound } from '../lib/useOrderAlertSound';
+import { RiderKycDocType, uploadRiderKycDocument } from '../lib/supabaseKyc';
 
 interface RiderDashboardData {
   rider: Rider & { payout_account_summary?: string | null };
@@ -21,92 +22,938 @@ export const RiderLoginPage: React.FC = () => {
   const { login, registerSelf } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<'login' | 'register'>('login');
+
+  // Shared / Login state
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [riderCode, setRiderCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  // Multi-step Signup state (1: Identity, 2: Email OTP, 3: Set Password, 4: Mobile & Vehicle, 5: KYC Docs, 6: Done)
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [email, setEmail] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [vehicleType, setVehicleType] = useState('SCOOTER');
+  const [makeModel, setMakeModel] = useState('');
+  const [plateNumber, setPlateNumber] = useState('');
+
+  // KYC document numbers & selected files
+  const [rcNumber, setRcNumber] = useState('');
+  const [dlNumber, setDlNumber] = useState('');
+  const [panNumber, setPanNumber] = useState('');
+  const [aadhaarNumber, setAadhaarNumber] = useState('');
+  const [docFiles, setDocFiles] = useState<Partial<Record<RiderKycDocType, File>>>({});
+  const [docPreviews, setDocPreviews] = useState<Partial<Record<RiderKycDocType, string>>>({});
+  const [uploadStatus, setUploadStatus] = useState('');
+
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showCode, setShowCode] = useState(false);
 
-  const submit = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
-    if (!fullName.trim()) return setError('Full name is required');
-    if (phone.trim().length < 6) return setError('Valid phone number is required');
-    if (riderCode.trim().length < 4) return setError('Rider code must be at least 4 characters');
+    if (!email.trim()) return setError('Email address or phone number is required.');
+    if (!password.trim()) return setError('Password is required.');
     setLoading(true);
     try {
-      if (mode === 'login') {
-        await login(fullName, phone, riderCode);
-        navigate('/');
-      } else {
-        const msg = await registerSelf(fullName, phone, riderCode, vehicleType);
-        setNotice(msg);
-        setMode('login');
-      }
+      await login(email, password);
+      navigate('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed');
+      setError(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setLoading(false);
     }
   };
 
+  const sendOtp = async () => {
+    setError('');
+    setNotice('');
+    const trimmedName = fullName.trim();
+    const trimmedEmail = email.trim().toLowerCase();
+    if (trimmedName.length < 2) return setError('Enter your full name as printed on your Government ID.');
+    if (!trimmedEmail || !trimmedEmail.includes('@')) return setError('Please enter a valid email address.');
+    setLoading(true);
+    try {
+      await apiClient.post('/api/v1/auth/send-email-otp', { email: trimmedEmail });
+      setResendCooldown(30);
+      setNotice(`6-digit verification code sent to ${trimmedEmail}`);
+      setStep(2);
+      setTimeout(() => otpRefs.current[0]?.focus(), 100);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const code = otpDigits.join('');
+    if (code.length !== 6) return setError('Enter all 6 digits of the verification code.');
+    setLoading(true);
+    try {
+      await apiClient.post('/api/v1/auth/verify-email-otp', {
+        email: email.trim().toLowerCase(),
+        code,
+      });
+      setNotice('Email verified successfully!');
+      setStep(3);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid or expired verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleOtpChange = (index: number, value: string) => {
+    const digit = value.replace(/\D/g, '').slice(-1);
+    const next = [...otpDigits];
+    next[index] = digit;
+    setOtpDigits(next);
+    if (digit && index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) next[i] = pasted[i];
+    setOtpDigits(next);
+    const focusIdx = Math.min(pasted.length, 5);
+    otpRefs.current[focusIdx]?.focus();
+  };
+
+  const continueFromPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (password.trim().length < 6) return setError('Password must be at least 6 characters.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
+    setStep(4);
+  };
+
+  const continueFromMobile = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 10) return setError('Please enter a valid 10-digit mobile number.');
+    setStep(5);
+  };
+
+  const handleFileSelect = (docType: RiderKycDocType, file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please upload a JPG, PNG, or WEBP image file.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Image size must be under 10 MB.');
+      return;
+    }
+    setError('');
+    setDocFiles((prev) => ({ ...prev, [docType]: file }));
+    const previewUrl = URL.createObjectURL(file);
+    setDocPreviews((prev) => ({ ...prev, [docType]: previewUrl }));
+  };
+
+  const submitKycApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+
+    if (!dlNumber.trim() || !docFiles.dl) return setError('Driving License number and image are required.');
+    if (!rcNumber.trim() || !docFiles.rc) return setError('Vehicle RC number and image are required.');
+    if (!panNumber.trim() || !docFiles.pan) return setError('PAN Card number and image are required.');
+    const aadhaarDigits = aadhaarNumber.replace(/\D/g, '');
+    if (aadhaarDigits.length < 12 || !docFiles.aadhaar) {
+      return setError('12-digit Aadhaar number and image are required.');
+    }
+
+    setLoading(true);
+    try {
+      setUploadStatus('Uploading Driving License...');
+      const dlRes = await uploadRiderKycDocument(docFiles.dl, 'dl', phone, dlNumber);
+
+      setUploadStatus('Uploading Vehicle RC...');
+      const rcRes = await uploadRiderKycDocument(docFiles.rc, 'rc', phone, rcNumber);
+
+      setUploadStatus('Uploading PAN Card...');
+      const panRes = await uploadRiderKycDocument(docFiles.pan, 'pan', phone, panNumber);
+
+      setUploadStatus('Uploading Aadhaar Card...');
+      const aadhaarRes = await uploadRiderKycDocument(docFiles.aadhaar, 'aadhaar', phone, aadhaarDigits);
+
+      setUploadStatus('Saving application...');
+      const msg = await registerSelf({
+        fullName,
+        email,
+        phone,
+        riderCode: password,
+        vehicleType,
+        makeModel,
+        plateNumber,
+        rcNumber,
+        rcImageUrl: rcRes.publicUrl,
+        dlNumber,
+        dlImageUrl: dlRes.publicUrl,
+        panNumber,
+        panImageUrl: panRes.publicUrl,
+        aadhaarNumber: aadhaarDigits,
+        aadhaarImageUrl: aadhaarRes.publicUrl,
+      });
+
+      setUploadStatus('');
+      setNotice(msg);
+      setStep(6);
+    } catch (err) {
+      setUploadStatus('');
+      setError(err instanceof Error ? err.message : 'Unable to submit application.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const vehicleOptions = [
+    { key: 'SCOOTER', label: 'Scooter', icon: 'electric_scooter' },
+    { key: 'MOTORCYCLE', label: 'Motorcycle', icon: 'two_wheeler' },
+    { key: 'BICYCLE', label: 'Bicycle', icon: 'pedal_bike' },
+    { key: 'CAR', label: 'Car', icon: 'directions_car' },
+  ];
+
+  const docConfigs: Array<{
+    key: RiderKycDocType;
+    title: string;
+    label: string;
+    placeholder: string;
+    value: string;
+    onChange: (v: string) => void;
+    icon: string;
+    uppercase?: boolean;
+  }> = [
+    {
+      key: 'dl',
+      title: 'Driving License (DL)',
+      label: 'DL Number *',
+      placeholder: 'e.g. AP39 20210012345',
+      value: dlNumber,
+      onChange: (v) => setDlNumber(v.toUpperCase()),
+      icon: 'badge',
+      uppercase: true,
+    },
+    {
+      key: 'rc',
+      title: 'Vehicle RC',
+      label: 'RC Number *',
+      placeholder: 'e.g. AP39AB1234',
+      value: rcNumber,
+      onChange: (v) => setRcNumber(v.toUpperCase()),
+      icon: 'description',
+      uppercase: true,
+    },
+    {
+      key: 'pan',
+      title: 'PAN Card',
+      label: 'PAN Number *',
+      placeholder: 'e.g. ABCDE1234F',
+      value: panNumber,
+      onChange: (v) => setPanNumber(v.toUpperCase()),
+      icon: 'credit_card',
+      uppercase: true,
+    },
+    {
+      key: 'aadhaar',
+      title: 'Aadhaar Card',
+      label: 'Aadhaar Number (12 digits) *',
+      placeholder: 'e.g. 1234 5678 9012',
+      value: aadhaarNumber,
+      onChange: (v) => setAadhaarNumber(v),
+      icon: 'fingerprint',
+    },
+  ];
+
+  const resetSignup = () => {
+    setStep(1);
+    setOtpDigits(['', '', '', '', '', '']);
+    setError('');
+    setNotice('');
+    setUploadStatus('');
+  };
+
   return (
-    <div className="bg-surface-subtle min-h-screen flex items-center justify-center p-gutter-md font-body">
-      <main className="w-full max-w-md bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-gutter-lg">
-        <div className="flex items-center gap-gutter-sm">
-          <img src="/decuise-logo.png" alt="decuIse" className="w-10 h-10 rounded-full object-cover shrink-0" />
-          <span className="font-headline text-headline-sm text-brand-dark">decuIse Rider</span>
-        </div>
+    <div className="bg-gradient-to-br from-orange-tint/60 via-surface-subtle to-surface min-h-screen flex items-center justify-center p-4 sm:p-6 font-body">
+      <main
+        className={`w-full ${
+          mode === 'register' && step === 5 ? 'max-w-xl' : 'max-w-md min-h-[540px]'
+        } bg-surface border border-brand-light rounded-3xl shadow-2xl overflow-hidden flex flex-col transition-all`}
+      >
+        {/* Form Panel */}
+        <div className="flex flex-col">
+          {/* Compact Mobile Header Strip */}
+          <div className="lg:hidden bg-gradient-to-r from-[#F05A28] to-[#7B3F8C] px-6 py-5 text-white flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-full bg-white p-1 shadow-md shrink-0 flex items-center justify-center">
+                <img
+                  src="/decuise-logo.png"
+                  alt="decuIse"
+                  className="w-full h-full rounded-full object-cover"
+                />
+              </div>
+              <div>
+                <div className="font-headline text-lg font-bold leading-tight">decuIse Rider</div>
+                <div className="text-[11px] text-white/85">Delivery Partner Portal</div>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-label font-bold uppercase tracking-wide">
+              {mode === 'login' ? 'Sign In' : 'Join Us'}
+            </span>
+          </div>
 
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-full bg-surface-subtle border border-brand-light">
-          <button
-            type="button"
-            onClick={() => { setMode('login'); setError(''); }}
-            className={`py-2 rounded-full font-label text-label-md transition-colors ${mode === 'login' ? 'bg-brand-orange text-on-brand-orange' : 'text-muted-text'}`}
-          >
-            Rider Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMode('register'); setError(''); }}
-            className={`py-2 rounded-full font-label text-label-md transition-colors ${mode === 'register' ? 'bg-brand-orange text-on-brand-orange' : 'text-muted-text'}`}
-          >
-            Join as Rider
-          </button>
-        </div>
+          <div className="p-6 sm:p-8 flex flex-col gap-5 flex-1 justify-start">
+            {/* Desktop Logo & Title (moved to right panel) */}
+            <div className="hidden lg:flex items-center gap-3 mb-1">
+              <div className="w-12 h-12 rounded-full bg-surface-subtle border border-brand-light p-1 shadow-sm shrink-0 flex items-center justify-center">
+                <img
+                  src="/decuise-logo.png"
+                  alt="decuIse"
+                  className="w-full h-full rounded-full object-cover"
+                />
+              </div>
+              <div>
+                <div className="font-headline text-xl font-bold text-brand-dark leading-tight">decuIse Rider</div>
+                <div className="text-[11px] text-muted-text font-label uppercase tracking-wider">Delivery Partner</div>
+              </div>
+            </div>
+            {/* Mode Switch with smooth sliding pill */}
+            <div className="relative grid grid-cols-2 p-1 rounded-full bg-surface-subtle border border-brand-light">
+              <div
+                aria-hidden="true"
+                className={`absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-brand-orange shadow-sm transition-transform duration-500 ease-in-out ${
+                  mode === 'register' ? 'translate-x-full' : 'translate-x-0'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setNotice('');
+                }}
+                className={`relative z-10 py-2.5 rounded-full font-label text-xs font-bold transition-colors duration-500 ${
+                  mode === 'login' ? 'text-white' : 'text-muted-text hover:text-brand-dark'
+                }`}
+              >
+                Rider Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                  setNotice('');
+                  if (step === 6) resetSignup();
+                }}
+                className={`relative z-10 py-2.5 rounded-full font-label text-xs font-bold transition-colors duration-500 ${
+                  mode === 'register' ? 'text-white' : 'text-muted-text hover:text-brand-dark'
+                }`}
+              >
+                Join as Rider
+              </button>
+            </div>
 
-        <div>
-          <h1 className="font-headline text-headline-lg-mobile text-brand-dark">
-            {mode === 'login' ? 'Rider Sign In' : 'Apply to Become a Rider'}
-          </h1>
-          <p className="font-body text-body-md text-muted-text mt-1">
-            {mode === 'login'
-              ? 'Sign in with your name, phone number, and rider code.'
-              : 'Submit your details. Admin approval is required to activate your rider account.'}
-          </p>
-        </div>
+            {/* ================= SIGN IN MODE ================= */}
+            {mode === 'login' && (
+              <form key="rider-login-panel" onSubmit={handleLogin} className="rider-auth-fade flex flex-col gap-4">
+                <div>
+                  <h1 className="font-headline text-2xl font-bold text-brand-dark">Welcome Back</h1>
+                  <p className="text-xs text-muted-text mt-1">
+                    Sign in with your registered email address and password.
+                  </p>
+                </div>
 
-        <form onSubmit={submit} className="flex flex-col gap-gutter-md">
-          <input type="text" placeholder="Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md" />
-          <input type="tel" placeholder="Phone Number" value={phone} onChange={(e) => setPhone(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md" />
-          <input type="password" placeholder="Rider Code" value={riderCode} onChange={(e) => setRiderCode(e.target.value)} minLength={4} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md font-mono" />
-          {mode === 'register' && (
-            <select value={vehicleType} onChange={(e) => setVehicleType(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md">
-              <option value="SCOOTER">Scooter</option>
-              <option value="BICYCLE">Bicycle</option>
-              <option value="MOTORCYCLE">Motorcycle</option>
-              <option value="CAR">Car</option>
-            </select>
+                <div className="flex flex-col gap-3.5">
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">
+                      Email Address (or Mobile)
+                    </label>
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">mail</span>
+                      <input
+                        type="text"
+                        placeholder="you@example.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Password</label>
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">lock</span>
+                      <input
+                        type={showCode ? 'text' : 'password'}
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        minLength={4}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-10 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCode((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                        aria-label={showCode ? 'Hide password' : 'Show password'}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {showCode ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                    {error}
+                  </div>
+                )}
+                {notice && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-label">
+                    {notice}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-60"
+                >
+                  {loading ? 'Signing in...' : 'Sign In to Rider Portal'}
+                </button>
+              </form>
+            )}
+
+            {/* ================= 4-STEP RIDER SIGNUP MODE ================= */}
+            {mode === 'register' && (
+              <div key={`rider-signup-step-${step}`} className="rider-auth-fade flex flex-col gap-4">
+                {/* Stepper only shown starting on the Verify page (steps 2–5), NOT on Step 1 Signup */}
+                {step >= 2 && step <= 5 && (
+                  <div className="grid grid-cols-4 gap-1.5 pb-1">
+                    {[
+                      { n: 2, label: 'Verify' },
+                      { n: 3, label: 'Password' },
+                      { n: 4, label: 'Mobile' },
+                      { n: 5, label: 'Docs' },
+                    ].map((s) => (
+                      <div key={s.n} className="flex flex-col gap-1">
+                        <div
+                          className={`h-1.5 rounded-full transition-colors ${
+                            step >= s.n ? 'bg-brand-orange' : 'bg-brand-light'
+                          }`}
+                        />
+                        <span
+                          className={`font-label text-[10px] font-bold text-center ${
+                            step === s.n
+                              ? 'text-brand-orange'
+                              : step > s.n
+                                ? 'text-brand-dark'
+                                : 'text-muted-text'
+                          }`}
+                        >
+                          {s.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* STEP 1: Name (as per Gov ID) + Email */}
+                {step === 1 && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void sendOtp();
+                    }}
+                    className="flex flex-col gap-4"
+                  >
+                    <div>
+                      <h1 className="font-headline text-2xl font-bold text-brand-dark">Become a Delivery Partner</h1>
+                      <p className="text-xs text-muted-text mt-1">
+                        Enter your full name as printed on your Government ID and verify your email address.
+                      </p>
+                    </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                      Full Name (as per Government ID) *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Ravi Kumar Reddy"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      required
+                      className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                      Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                      className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                    />
+                    <span className="text-[11px] text-muted-text mt-1 block">
+                      We&apos;ll send a 6-digit verification code to this email.
+                    </span>
+                  </div>
+
+                  {error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 disabled:opacity-60"
+                  >
+                    {loading ? 'Sending code...' : 'Send Email OTP →'}
+                  </button>
+                </form>
+              )}
+
+              {/* STEP 2: Verify 6-Digit Email OTP */}
+              {step === 2 && (
+                <form onSubmit={verifyOtp} className="flex flex-col gap-4">
+                  <div>
+                    <h1 className="font-headline text-xl font-bold text-brand-dark">Verify Your Email</h1>
+                    <p className="text-xs text-muted-text mt-0.5">
+                      Enter the 6-digit code sent to <strong className="text-brand-dark">{email}</strong>
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-6 gap-2" onPaste={handleOtpPaste}>
+                    {otpDigits.map((digit, i) => (
+                      <input
+                        key={i}
+                        ref={(el) => {
+                          otpRefs.current[i] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={1}
+                        value={digit}
+                        onChange={(e) => handleOtpChange(i, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(i, e)}
+                        className="w-full aspect-square text-center rounded-xl bg-surface-subtle border border-brand-light font-headline text-lg font-bold text-brand-dark focus:outline-none focus:border-brand-orange focus:bg-white"
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep(1);
+                        setError('');
+                      }}
+                      className="font-label font-semibold text-muted-text hover:text-brand-dark"
+                    >
+                      ← Change email
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resendCooldown > 0 || loading}
+                      onClick={() => void sendOtp()}
+                      className="font-label font-bold text-brand-orange disabled:text-muted-text"
+                    >
+                      {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
+                    </button>
+                  </div>
+
+                  {error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                      {error}
+                    </div>
+                  )}
+                  {notice && !error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-label">
+                      {notice}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 disabled:opacity-60"
+                  >
+                    {loading ? 'Verifying...' : 'Verify & Continue →'}
+                  </button>
+                </form>
+              )}
+
+              {/* STEP 3: Set Password */}
+              {step === 3 && (
+                <form onSubmit={continueFromPassword} className="flex flex-col gap-3.5">
+                  <div>
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-label text-[10px] font-bold mb-1.5">
+                      <span className="material-symbols-outlined text-[12px]">verified</span>
+                      Email Verified
+                    </div>
+                    <h1 className="font-headline text-xl font-bold text-brand-dark">Set Your Password</h1>
+                    <p className="text-xs text-muted-text mt-0.5">
+                      You&apos;ll use <strong className="text-brand-dark">{email}</strong> and this password to sign in.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                      Create Password *
+                    </label>
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">lock</span>
+                      <input
+                        type={showCode ? 'text' : 'password'}
+                        placeholder="Minimum 6 characters"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        minLength={6}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-10 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCode((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                        aria-label={showCode ? 'Hide password' : 'Show password'}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {showCode ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                      Confirm Password *
+                    </label>
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">lock_reset</span>
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        placeholder="Re-enter your password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        minLength={6}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-10 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {showConfirmPassword ? 'visibility_off' : 'visibility'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                      {error}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="px-4 py-3 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-bold text-brand-dark"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105"
+                    >
+                      Continue to Mobile &amp; Vehicle →
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* STEP 4: Mobile Number & Vehicle (NO Rider Code field) */}
+              {step === 4 && (
+                <form onSubmit={continueFromMobile} className="flex flex-col gap-3.5">
+                  <div>
+                    <h1 className="font-headline text-xl font-bold text-brand-dark">Mobile &amp; Vehicle Details</h1>
+                    <p className="text-xs text-muted-text mt-0.5">
+                      Enter your mobile number and select the vehicle you use for deliveries.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                      Mobile Number *
+                    </label>
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">call</span>
+                      <input
+                        type="tel"
+                        placeholder="10-digit mobile number"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-3.5 py-2.5 text-sm font-mono text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">
+                      Vehicle Type *
+                    </label>
+                    <div className="grid grid-cols-4 gap-2">
+                      {vehicleOptions.map((v) => (
+                        <button
+                          key={v.key}
+                          type="button"
+                          onClick={() => setVehicleType(v.key)}
+                          className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-xl border text-[11px] font-label font-semibold transition-all ${
+                            vehicleType === v.key
+                              ? 'bg-brand-orange/10 border-brand-orange text-brand-orange'
+                              : 'bg-surface-subtle border-brand-light text-brand-dark'
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-[20px]">{v.icon}</span>
+                          <span>{v.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                        Make / Model
+                      </label>
+                      <input
+                        placeholder="e.g. Honda Activa"
+                        value={makeModel}
+                        onChange={(e) => setMakeModel(e.target.value)}
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+                        License Plate
+                      </label>
+                      <input
+                        placeholder="e.g. AP39AB1234"
+                        value={plateNumber}
+                        onChange={(e) => setPlateNumber(e.target.value.toUpperCase())}
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm font-mono uppercase text-brand-dark focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                  </div>
+
+                  {error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                      {error}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="px-4 py-3 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-bold text-brand-dark"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105"
+                    >
+                      Upload Documents →
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* STEP 5: Upload Official KYC Documents */}
+              {step === 5 && (
+                <form onSubmit={submitKycApplication} className="flex flex-col gap-4">
+                  <div>
+                    <h1 className="font-headline text-xl font-bold text-brand-dark">Upload Official Documents</h1>
+                    <p className="text-xs text-muted-text mt-0.5">
+                      Enter your document numbers and upload clear photos. Details are saved securely in D1; images are
+                      stored in Supabase Storage.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {docConfigs.map((doc) => {
+                      const preview = docPreviews[doc.key];
+                      return (
+                        <div
+                          key={doc.key}
+                          className="rounded-2xl bg-surface-subtle border border-brand-light p-3.5 flex flex-col gap-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="w-8 h-8 rounded-lg bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center">
+                                <span className="material-symbols-outlined text-[18px]">{doc.icon}</span>
+                              </span>
+                              <span className="font-headline text-xs font-bold text-brand-dark">{doc.title}</span>
+                            </div>
+                            {preview && (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-label text-[10px] font-bold">
+                                Ready
+                              </span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label className="block font-label text-[11px] font-semibold text-muted-text mb-1">
+                              {doc.label}
+                            </label>
+                            <input
+                              placeholder={doc.placeholder}
+                              value={doc.value}
+                              onChange={(e) => doc.onChange(e.target.value)}
+                              required
+                              className={`w-full rounded-xl bg-surface border border-brand-light px-3 py-2 text-xs font-mono text-brand-dark focus:outline-none focus:border-brand-orange ${
+                                doc.uppercase ? 'uppercase' : ''
+                              }`}
+                            />
+                          </div>
+
+                          <label className="cursor-pointer rounded-xl border-2 border-dashed border-brand-light hover:border-brand-orange bg-surface p-2.5 flex flex-col items-center justify-center gap-1.5 text-center transition-colors">
+                            {preview ? (
+                              <img
+                                src={preview}
+                                alt={doc.title}
+                                className="w-full h-24 object-cover rounded-lg"
+                              />
+                            ) : (
+                              <>
+                                <span className="material-symbols-outlined text-[22px] text-brand-orange">
+                                  cloud_upload
+                                </span>
+                                <span className="font-label text-[11px] font-semibold text-brand-dark">
+                                  Tap to upload image
+                                </span>
+                                <span className="text-[10px] text-muted-text">JPG / PNG (max 10 MB)</span>
+                              </>
+                            )}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => handleFileSelect(doc.key, e.target.files?.[0])}
+                            />
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {uploadStatus && (
+                    <div className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-label font-semibold">
+                      <span className="w-3 h-3 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
+                      <span>{uploadStatus}</span>
+                    </div>
+                  )}
+
+                  {error && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                      {error}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setStep(4)}
+                      className="px-4 py-3 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-bold text-brand-dark"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="flex-1 py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 disabled:opacity-60"
+                    >
+                      {loading ? 'Submitting...' : 'Submit Application & Documents'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* STEP 6: Application Submitted */}
+              {step === 6 && (
+                <div className="py-4 text-center flex flex-col items-center gap-3">
+                  <span className="w-16 h-16 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600 inline-flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[34px]">check_circle</span>
+                  </span>
+                  <h2 className="font-headline text-xl font-bold text-brand-dark">Application Submitted!</h2>
+                  <p className="text-xs text-muted-text max-w-xs leading-relaxed">
+                    {notice ||
+                      'Your profile and official KYC documents have been submitted for review. You can sign in once an Admin approves your account.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetSignup();
+                      setMode('login');
+                    }}
+                    className="mt-2 px-6 py-2.5 rounded-full bg-brand-orange text-white font-label text-xs font-bold shadow-md hover:brightness-105"
+                  >
+                    Go to Rider Sign In
+                  </button>
+                </div>
+              )}
+            </div>
           )}
-          {error && <p className="font-body text-body-sm text-error">{error}</p>}
-          {notice && <p className="font-body text-body-sm text-success">{notice}</p>}
-          <button type="submit" disabled={loading} className="py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg">
-            {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Submit Application'}
-          </button>
-        </form>
+          </div>
+        </div>
       </main>
     </div>
   );
@@ -138,9 +985,11 @@ export const RiderDashboardPage: React.FC = () => {
       const res = await apiClient.get<RiderDashboardData>('/api/v1/riders/dashboard');
       if (res.data) {
         setData(res.data);
+        setError('');
       }
-    } catch {
-      // Keep existing dashboard state on transient polling errors
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load rider dashboard.';
+      setError((prev) => prev || msg);
     } finally {
       setLoading(false);
     }
@@ -260,7 +1109,30 @@ export const RiderDashboardPage: React.FC = () => {
   };
 
   if (loading) return <RiderShell><div className="p-8 text-center text-muted-text">Loading rider feed...</div></RiderShell>;
-  if (!data) return <RiderShell><div className="p-8 text-center text-muted-text">Unable to load rider dashboard.</div></RiderShell>;
+  if (!data) {
+    return (
+      <RiderShell>
+        <div className="p-8 max-w-md mx-auto text-center flex flex-col items-center gap-3">
+          <div className="font-headline text-base font-bold text-brand-dark">Unable to load rider dashboard.</div>
+          {error && (
+            <div className="w-full rounded-xl bg-red-50 border border-red-200 text-red-700 px-3.5 py-2 text-xs font-semibold break-words">
+              {error}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void load();
+            }}
+            className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold shadow-sm hover:opacity-95"
+          >
+            Retry
+          </button>
+        </div>
+      </RiderShell>
+    );
+  }
 
   const toggleOnline = async () => {
     const next = data.rider.availability === 'ONLINE' ? 'OFFLINE' : 'ONLINE';

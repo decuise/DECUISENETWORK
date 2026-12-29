@@ -324,7 +324,7 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
                     o.delivery_address_snapshot,
                     o.total_minor as order_total_minor,
                     o.payment_method,
-                    o.delivered_at,
+                    o.updated_at as delivered_at,
                     o.created_at as order_created_at,
                     r.name as restaurant_name,
                     r.address_line1 as restaurant_address,
@@ -994,6 +994,27 @@ pub struct RiderRegisterSelfReq {
     pub phone: String,
     pub rider_code: String,
     pub vehicle_type: Option<String>,
+    pub email: Option<String>,
+    pub make_model: Option<String>,
+    pub plate_number: Option<String>,
+    pub rc_number: Option<String>,
+    pub rc_image_url: Option<String>,
+    pub dl_number: Option<String>,
+    pub dl_image_url: Option<String>,
+    pub pan_number: Option<String>,
+    pub pan_image_url: Option<String>,
+    pub aadhaar_number: Option<String>,
+    pub aadhaar_image_url: Option<String>,
+}
+
+fn validate_opt_storage_url(url: &Option<String>) -> std::result::Result<(), &'static str> {
+    if let Some(u) = url.as_deref() {
+        let trimmed = u.trim().to_lowercase();
+        if trimmed.starts_with("data:") {
+            return Err("Inline base64 images are not allowed in D1. Upload document images to Supabase Storage.");
+        }
+    }
+    Ok(())
 }
 
 fn normalize_phone(phone: &str) -> String {
@@ -1020,6 +1041,17 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         return json_err(400, "VALIDATION_ERROR", "Full name, valid phone number, and rider code (min 4 chars) are required");
     }
 
+    for url in [
+        &body.rc_image_url,
+        &body.dl_image_url,
+        &body.pan_image_url,
+        &body.aadhaar_image_url,
+    ] {
+        if let Err(msg) = validate_opt_storage_url(url) {
+            return json_err(400, "INVALID_IMAGE_URL", msg);
+        }
+    }
+
     let db = get_d1(env)?;
     let existing = db
         .prepare("SELECT u.id FROM users u JOIN riders r ON r.user_id = u.id WHERE REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1 LIMIT 1")
@@ -1030,35 +1062,111 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         return json_err(409, "PHONE_EXISTS", "A rider with this phone number is already registered");
     }
 
-    let uid = new_id("usr");
+    let mut uid = new_id("usr");
     let rider_id = new_id("rider");
     let veh_id = new_id("veh");
     let now = now_utc();
     let fb_uid = format!("rider-{}", uuid::Uuid::new_v4().simple());
-    let email = format!("rider.{}.{}@decuise.rider", phone_digits, &uid[uid.len().saturating_sub(4)..]);
+    let supplied_email = body
+        .email
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.contains('@'));
+    let email = supplied_email
+        .clone()
+        .unwrap_or_else(|| format!("rider.{}.{}@decuise.rider", phone_digits, &uid[uid.len().saturating_sub(4)..]));
+
+    // Allow a CUSTOMER to also register as a RIDER using the same email.
+    // Only reject if a RIDER account already exists for this email.
+    let mut reuse_existing_user = false;
+    if supplied_email.is_some() {
+        let email_row = db
+            .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+            .bind(&[email.clone().into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?;
+        if let Some(u) = email_row {
+            let existing_uid = val_str(u.get("id"));
+            let existing_role = val_str(u.get("role"));
+            let has_rider = db
+                .prepare("SELECT id FROM riders WHERE user_id = ?1 LIMIT 1")
+                .bind(&[existing_uid.clone().into()])?
+                .first::<HashMap<String, serde_json::Value>>(None)
+                .await?;
+            if has_rider.is_some() || existing_role == "RIDER" {
+                return json_err(409, "EMAIL_EXISTS", "A rider account with this email address is already registered.");
+            }
+            // Existing Customer (or other non-rider role): reuse user_id so both Customer & Rider logins work.
+            uid = existing_uid;
+            reuse_existing_user = true;
+        }
+    }
+
     let code_hash = hash_rider_code(&rider_code);
     let vehicle_type = body.vehicle_type.unwrap_or_else(|| "SCOOTER".to_string());
+    let make_model = body.make_model.unwrap_or_default().trim().to_string();
+    let plate_number = body.plate_number.unwrap_or_default().trim().to_uppercase();
 
-    db.prepare("INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'ACTIVE', 1, ?6, ?6)")
-        .bind(&[uid.clone().into(), fb_uid.into(), email.into(), phone.into(), full_name.into(), now.clone().into()])?
-        .run()
-        .await?;
+    if !reuse_existing_user {
+        db.prepare("INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'ACTIVE', 1, ?6, ?6)")
+            .bind(&[uid.clone().into(), fb_uid.into(), email.clone().into(), phone.clone().into(), full_name.clone().into(), now.clone().into()])?
+            .run()
+            .await?;
+    } else {
+        // Fill phone if the existing customer account didn't have one yet, without altering their role.
+        let _ = db
+            .prepare("UPDATE users SET phone = COALESCE(NULLIF(TRIM(phone), ''), ?1), updated_at = ?2 WHERE id = ?3")
+            .bind(&[phone.clone().into(), now.clone().into(), uid.clone().into()])?
+            .run()
+            .await;
+    }
 
     db.prepare("INSERT INTO riders (id, user_id, availability, status, approval_status, login_code, login_code_hash, source, created_at, updated_at) VALUES (?1, ?2, 'OFFLINE', 'PENDING', 'PENDING', ?3, ?4, 'SELF_SIGNUP', ?5, ?5)")
-        .bind(&[rider_id.clone().into(), uid.into(), rider_code.into(), code_hash.into(), now.into()])?
+        .bind(&[rider_id.clone().into(), uid.clone().into(), rider_code.into(), code_hash.into(), now.clone().into()])?
         .run()
         .await?;
 
-    db.prepare("INSERT INTO rider_vehicles (id, rider_id, vehicle_type, plate_number, is_active) VALUES (?1, ?2, ?3, '', 1)")
-        .bind(&[veh_id.into(), rider_id.clone().into(), vehicle_type.into()])?
+    db.prepare("INSERT INTO rider_vehicles (id, rider_id, vehicle_type, make_model, plate_number, is_active) VALUES (?1, ?2, ?3, ?4, ?5, 1)")
+        .bind(&[veh_id.into(), rider_id.clone().into(), vehicle_type.into(), make_model.into(), plate_number.into()])?
         .run()
         .await?;
+
+    // Save KYC metadata & Supabase Storage URLs into rider_kyc_documents (best-effort until migration 0012 is applied)
+    let kyc_id = new_id("kyc");
+    let _ = db
+        .prepare(
+            "INSERT INTO rider_kyc_documents
+             (id, rider_id, user_id, full_name_gov_id, email, email_verified, phone,
+              rc_number, rc_image_url, dl_number, dl_image_url,
+              pan_number, pan_image_url, aadhaar_number, aadhaar_image_url,
+              verification_status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'PENDING', ?15, ?15)",
+        )
+        .bind(&[
+            kyc_id.into(),
+            rider_id.clone().into(),
+            uid.into(),
+            full_name.into(),
+            email.into(),
+            phone.into(),
+            body.rc_number.unwrap_or_default().trim().to_uppercase().into(),
+            body.rc_image_url.unwrap_or_default().trim().into(),
+            body.dl_number.unwrap_or_default().trim().to_uppercase().into(),
+            body.dl_image_url.unwrap_or_default().trim().into(),
+            body.pan_number.unwrap_or_default().trim().to_uppercase().into(),
+            body.pan_image_url.unwrap_or_default().trim().into(),
+            body.aadhaar_number.unwrap_or_default().trim().into(),
+            body.aadhaar_image_url.unwrap_or_default().trim().into(),
+            now.into(),
+        ])?
+        .run()
+        .await;
 
     json_ok(
         serde_json::json!({
             "rider_id": rider_id,
             "approval_status": "PENDING",
-            "message": "Application submitted. An admin must approve your account before you can sign in."
+            "message": "Application & documents submitted. Admin approval is required to activate your rider account."
         }),
         201,
     )
@@ -1067,38 +1175,68 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
 #[derive(Deserialize)]
 pub struct RiderLoginCodeReq {
     pub full_name: Option<String>,
-    pub phone: String,
-    pub rider_code: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub password: Option<String>,
+    pub rider_code: Option<String>,
 }
 
 pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Response> {
     let body: RiderLoginCodeReq = match req.json().await {
         Ok(b) => b,
-        Err(_) => return json_err(400, "INVALID_JSON", "Name, phone number, and rider code are required"),
+        Err(_) => return json_err(400, "INVALID_JSON", "Email and password are required"),
     };
-    let phone_digits = normalize_phone(&body.phone);
-    let code_hash = hash_rider_code(&body.rider_code);
-    if phone_digits.is_empty() || body.rider_code.trim().is_empty() {
-        return json_err(400, "VALIDATION_ERROR", "Phone number and rider code are required");
+
+    let secret_raw = body
+        .password
+        .as_deref()
+        .or(body.rider_code.as_deref())
+        .unwrap_or("")
+        .trim();
+    if secret_raw.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "Password is required");
     }
+    let code_hash = hash_rider_code(secret_raw);
 
     let db = get_d1(env)?;
-    let row = db
-        .prepare(
+    let email_opt = body
+        .email
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let row = if let Some(email) = email_opt {
+        db.prepare(
             "SELECT u.id as user_id, u.email, u.phone, u.full_name, u.role, u.status as user_status,
                     r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
              FROM users u
              JOIN riders r ON r.user_id = u.id
-             WHERE u.role = 'RIDER'
-               AND REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1
+             WHERE LOWER(u.email) = ?1
+             LIMIT 1",
+        )
+        .bind(&[email.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?
+    } else {
+        let phone_digits = normalize_phone(body.phone.as_deref().unwrap_or(""));
+        if phone_digits.is_empty() {
+            return json_err(400, "VALIDATION_ERROR", "Email or phone number is required");
+        }
+        db.prepare(
+            "SELECT u.id as user_id, u.email, u.phone, u.full_name, u.role, u.status as user_status,
+                    r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
+             FROM users u
+             JOIN riders r ON r.user_id = u.id
+             WHERE REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1
              LIMIT 1",
         )
         .bind(&[phone_digits.into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
-        .await?;
+        .await?
+    };
 
     let Some(r) = row else {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid rider name, phone number, or rider code");
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
     };
 
     if let Some(name) = &body.full_name {
@@ -1133,7 +1271,7 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
             "email": val_str(r.get("email")),
             "phone": val_str(r.get("phone")),
             "full_name": val_str(r.get("full_name")),
-            "role": val_str(r.get("role")),
+            "role": "RIDER",
             "rider_id": val_str(r.get("rider_id")),
             "status": val_str(r.get("user_status")),
         }),
