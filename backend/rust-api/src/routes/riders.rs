@@ -1109,7 +1109,7 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         return json_err(409, "PHONE_EXISTS", "A rider with this phone number is already registered");
     }
 
-    let mut uid = new_id("usr");
+    let uid = new_id("usr");
     let rider_id = new_id("rider");
     let veh_id = new_id("veh");
     let now = now_utc();
@@ -1123,9 +1123,8 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         .clone()
         .unwrap_or_else(|| format!("rider.{}.{}@decuise.rider", phone_digits, &uid[uid.len().saturating_sub(4)..]));
 
-    // Allow a CUSTOMER to also register as a RIDER using the same email,
-    // ONLY after proving email ownership via a recently consumed OTP (within 30 minutes).
-    let mut reuse_existing_user = false;
+    // Strict one-email = one-dashboard policy.
+    // Require OTP proof and reject if ANY account (Customer, Rider, Partner, Admin) already uses this email.
     if supplied_email.is_some() {
         let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(30))
             .format("%Y-%m-%dT%H:%M:%SZ")
@@ -1147,25 +1146,17 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
             );
         }
 
-        let email_row = db
-            .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+        let email_exists = db
+            .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
             .bind(&[email.clone().into()])?
             .first::<HashMap<String, serde_json::Value>>(None)
             .await?;
-        if let Some(u) = email_row {
-            let existing_uid = val_str(u.get("id"));
-            let existing_role = val_str(u.get("role"));
-            let has_rider = db
-                .prepare("SELECT id FROM riders WHERE user_id = ?1 LIMIT 1")
-                .bind(&[existing_uid.clone().into()])?
-                .first::<HashMap<String, serde_json::Value>>(None)
-                .await?;
-            if has_rider.is_some() || existing_role == "RIDER" {
-                return json_err(409, "EMAIL_EXISTS", "A rider account with this email address is already registered.");
-            }
-            // Existing Customer (or other non-rider role): reuse user_id so both Customer & Rider logins work.
-            uid = existing_uid;
-            reuse_existing_user = true;
+        if email_exists.is_some() {
+            return json_err(
+                409,
+                "EMAIL_EXISTS",
+                "This email address is already registered with another DECuise account. Please use a different email for Rider.",
+            );
         }
     }
 
@@ -1174,19 +1165,10 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
     let make_model = body.make_model.unwrap_or_default().trim().to_string();
     let plate_number = body.plate_number.unwrap_or_default().trim().to_uppercase();
 
-    if !reuse_existing_user {
-        db.prepare("INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'ACTIVE', 1, ?6, ?6)")
-            .bind(&[uid.clone().into(), fb_uid.into(), email.clone().into(), phone.clone().into(), full_name.clone().into(), now.clone().into()])?
-            .run()
-            .await?;
-    } else {
-        // Fill phone if the existing customer account didn't have one yet, without altering their role.
-        let _ = db
-            .prepare("UPDATE users SET phone = COALESCE(NULLIF(TRIM(phone), ''), ?1), updated_at = ?2 WHERE id = ?3")
-            .bind(&[phone.clone().into(), now.clone().into(), uid.clone().into()])?
-            .run()
-            .await;
-    }
+    db.prepare("INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'ACTIVE', 1, ?6, ?6)")
+        .bind(&[uid.clone().into(), fb_uid.into(), email.clone().into(), phone.clone().into(), full_name.clone().into(), now.clone().into()])?
+        .run()
+        .await?;
 
     db.prepare("INSERT INTO riders (id, user_id, availability, status, approval_status, login_code, login_code_hash, source, created_at, updated_at) VALUES (?1, ?2, 'OFFLINE', 'PENDING', 'PENDING', ?3, ?4, 'SELF_SIGNUP', ?5, ?5)")
         .bind(&[rider_id.clone().into(), uid.clone().into(), rider_code.into(), code_hash.into(), now.clone().into()])?
@@ -1277,7 +1259,7 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
                     r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
              FROM users u
              JOIN riders r ON r.user_id = u.id
-             WHERE LOWER(u.email) = ?1
+             WHERE u.role = 'RIDER' AND LOWER(u.email) = ?1
              LIMIT 1",
         )
         .bind(&[email.into()])?
@@ -1293,7 +1275,8 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
                     r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
              FROM users u
              JOIN riders r ON r.user_id = u.id
-             WHERE REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1
+             WHERE u.role = 'RIDER'
+               AND REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1
              LIMIT 1",
         )
         .bind(&[phone_digits.into()])?
@@ -1352,7 +1335,7 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
             "email": val_str(r.get("email")),
             "phone": val_str(r.get("phone")),
             "full_name": val_str(r.get("full_name")),
-            "role": "RIDER",
+            "role": val_str(r.get("role")),
             "rider_id": val_str(r.get("rider_id")),
             "status": val_str(r.get("user_status")),
         }),
