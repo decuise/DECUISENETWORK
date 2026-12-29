@@ -60,7 +60,8 @@ pub fn apply_cors_with_origin(mut resp: Response, origin: &str, env: &Env) -> Re
     }
     headers.set("Vary", "Origin")?;
     headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")?;
-    headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Webhook-Signature")?;
+    headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Webhook-Signature, X-OwnPay-Signature")?;
+    headers.set("X-Content-Type-Options", "nosniff")?;
     if headers.get("Content-Type").ok().flatten().is_none() {
         headers.set("Content-Type", "application/json")?;
     }

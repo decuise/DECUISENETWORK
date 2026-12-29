@@ -1021,11 +1021,58 @@ fn normalize_phone(phone: &str) -> String {
     phone.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
-fn hash_rider_code(code: &str) -> String {
+const RIDER_HASH_ROUNDS: usize = 10_000;
+
+fn hash_rider_secret_salted(secret: &str) -> String {
     use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(code.trim().as_bytes());
-    hex::encode(hasher.finalize())
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    let trimmed = secret.trim();
+    let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
+    for _ in 1..RIDER_HASH_ROUNDS {
+        let mut h = Sha256::new();
+        h.update(&digest);
+        h.update(salt.as_bytes());
+        digest = h.finalize();
+    }
+    format!("v2:{salt}:{}", hex::encode(digest))
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn verify_rider_secret(secret: &str, stored_hash: &str) -> (bool, bool) {
+    use sha2::{Digest, Sha256};
+    let trimmed = secret.trim();
+    if let Some(rest) = stored_hash.strip_prefix("v2:") {
+        let Some((salt, expected_hex)) = rest.split_once(':') else {
+            return (false, false);
+        };
+        let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
+        for _ in 1..RIDER_HASH_ROUNDS {
+            let mut h = Sha256::new();
+            h.update(&digest);
+            h.update(salt.as_bytes());
+            digest = h.finalize();
+        }
+        return (constant_time_eq(&hex::encode(digest), expected_hex), false);
+    }
+    // Legacy unsalted SHA-256 verification (signals caller to upgrade hash transparently)
+    let legacy = hex::encode(Sha256::digest(trimmed.as_bytes()));
+    (constant_time_eq(&legacy, stored_hash), true)
+}
+
+fn hash_rider_code(code: &str) -> String {
+    hash_rider_secret_salted(code)
 }
 
 pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response> {
@@ -1076,10 +1123,30 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         .clone()
         .unwrap_or_else(|| format!("rider.{}.{}@decuise.rider", phone_digits, &uid[uid.len().saturating_sub(4)..]));
 
-    // Allow a CUSTOMER to also register as a RIDER using the same email.
-    // Only reject if a RIDER account already exists for this email.
+    // Allow a CUSTOMER to also register as a RIDER using the same email,
+    // ONLY after proving email ownership via a recently consumed OTP (within 30 minutes).
     let mut reuse_existing_user = false;
     if supplied_email.is_some() {
+        let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(30))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let verified_otp = db
+            .prepare(
+                "SELECT id FROM email_otps
+                 WHERE LOWER(email) = ?1 AND consumed_at IS NOT NULL AND consumed_at >= ?2
+                 ORDER BY consumed_at DESC LIMIT 1",
+            )
+            .bind(&[email.clone().into(), cutoff.into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?;
+        if verified_otp.is_none() {
+            return json_err(
+                403,
+                "EMAIL_NOT_VERIFIED",
+                "Please verify your email address with OTP before submitting your application.",
+            );
+        }
+
         let email_row = db
             .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 LIMIT 1")
             .bind(&[email.clone().into()])?
@@ -1196,7 +1263,6 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
     if secret_raw.is_empty() {
         return json_err(400, "VALIDATION_ERROR", "Password is required");
     }
-    let code_hash = hash_rider_code(secret_raw);
 
     let db = get_d1(env)?;
     let email_opt = body
@@ -1242,12 +1308,14 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
     if let Some(name) = &body.full_name {
         let trimmed = name.trim();
         if !trimmed.is_empty() && val_str(r.get("full_name")).trim().to_lowercase() != trimmed.to_lowercase() {
-            return json_err(401, "INVALID_CREDENTIALS", "Invalid rider name, phone number, or rider code");
+            return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
         }
     }
 
-    if val_str(r.get("login_code_hash")) != code_hash {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid rider name, phone number, or rider code");
+    let stored_hash = val_str(r.get("login_code_hash"));
+    let (valid, needs_upgrade) = verify_rider_secret(secret_raw, &stored_hash);
+    if !valid {
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
     }
 
     let approval = val_str(r.get("approval_status"));
@@ -1259,7 +1327,20 @@ pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Respon
     }
 
     let user_id = val_str(r.get("user_id"));
-    let token = match crate::auth::issue_rider_session_token(&user_id, &code_hash, env) {
+    let rider_id = val_str(r.get("rider_id"));
+    let session_hash = if needs_upgrade {
+        let upgraded = hash_rider_secret_salted(secret_raw);
+        let now = now_utc();
+        let _ = db
+            .prepare("UPDATE riders SET login_code_hash = ?1, updated_at = ?2 WHERE id = ?3")
+            .bind(&[upgraded.clone().into(), now.into(), rider_id.clone().into()])?
+            .run()
+            .await;
+        upgraded
+    } else {
+        stored_hash
+    };
+    let token = match crate::auth::issue_rider_session_token(&user_id, &session_hash, env) {
         Ok(t) => t,
         Err((s, c, m)) => return json_err(s, c, &m),
     };
