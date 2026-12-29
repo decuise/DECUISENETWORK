@@ -1388,13 +1388,27 @@ export const AdminOrdersAndCustomersPage: React.FC = () => {
 };
 
 
-export const AdminFinanceAndConfigPage: React.FC = () => {
+export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' | 'all' }> = ({ mode = 'all' }) => {
   const [settlements, setSettlements] = useState<RestaurantSettlement[]>([]);
   const [payouts, setPayouts] = useState<RiderPayout[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [settleFilter, setSettleFilter] = useState<'ALL' | 'PENDING' | 'SETTLED'>('ALL');
+  const [settleQuery, setSettleQuery] = useState('');
+  const [payoutFilter, setPayoutFilter] = useState<'ALL' | 'PENDING' | 'PAID'>('ALL');
+  const [financeTab, setFinanceTab] = useState<'RESTAURANTS' | 'RIDERS'>('RESTAURANTS');
+  const [configTab, setConfigTab] = useState<'PAYMENTS' | 'FEES' | 'COUPONS'>('PAYMENTS');
+  const [settlingRestId, setSettlingRestId] = useState<string | null>(null);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [code, setCode] = useState('');
   const [desc, setDesc] = useState('');
+  const [couponType, setCouponType] = useState<'FIXED_MINOR' | 'PERCENTAGE'>('FIXED_MINOR');
+  const [couponValue, setCouponValue] = useState('50');
+  const [couponMinOrder, setCouponMinOrder] = useState('200');
+  const [couponMaxDiscount, setCouponMaxDiscount] = useState('');
+  const [couponSaving, setCouponSaving] = useState(false);
+  const [couponMsg, setCouponMsg] = useState('');
+  const [savingPay, setSavingPay] = useState(false);
+  const [savingFees, setSavingFees] = useState(false);
   const [saved, setSaved] = useState('');
   const [paySaved, setPaySaved] = useState('');
   const [payTestMsg, setPayTestMsg] = useState('');
@@ -1447,373 +1461,1175 @@ export const AdminFinanceAndConfigPage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6">
-      {settings && (
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Live Payment Gateway Controls</h2>
-              <p className="font-body text-body-sm text-muted-text">
-                Instantly enable or disable payment methods on customer checkout. (To start/stop the Decuise Pay engine itself, run or stop it on your host machine.)
-              </p>
-            </div>
-            {paySaved && <span className="font-label text-label-sm text-success">{paySaved}</span>}
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {(
-              [
-                {
-                  key: 'upi_enabled' as const,
-                  title: 'Direct UPI QR',
-                  desc: 'Built-in zero-fee QR & UPI app intent',
-                  enabled: settings.upi_enabled ?? true,
-                },
-                {
-                  key: 'cod_enabled' as const,
-                  title: 'Cash on Delivery',
-                  desc: 'Pay cash directly to the rider on delivery',
-                  enabled: settings.cod_enabled ?? true,
-                },
-              ]
-            ).map((item) => (
-              <div
-                key={item.key}
-                className="p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-label text-label-md text-brand-dark">{item.title}</span>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full font-label text-label-sm ${
-                        item.enabled ? 'bg-success/15 text-success' : 'bg-error/15 text-error'
-                      }`}
-                    >
-                      {item.enabled ? 'ENABLED' : 'STOPPED'}
-                    </span>
-                  </div>
-                  <p className="font-body text-body-xs text-muted-text mt-1">{item.desc}</p>
+      {mode !== 'finance' && settings && (() => {
+        const upiOn = settings.upi_enabled ?? true;
+        const codOn = settings.cod_enabled ?? true;
+        const delivFeePerKmRs = (settings.delivery_fee_per_km_minor ?? settings.default_delivery_fee_minor ?? 0) / 100;
+        const platPct = (settings.platform_fee_bps ?? 0) / 100;
+        const taxPct = (settings.tax_bps ?? 0) / 100;
+        const commPct = (settings.default_commission_bps ?? 0) / 100;
+        const activeCouponsCount = coupons.filter((c) => c.is_active !== false).length;
+
+        const exItems = 500;
+        const exKm = 2;
+        const exDeliv = exKm * delivFeePerKmRs;
+        const exPlat = exItems * (platPct / 100);
+        const exTax = exItems * (taxPct / 100);
+        const exTotal = exItems + exDeliv + exPlat + exTax;
+
+        return (
+          <div className="flex flex-col gap-5">
+            {/* Official Config Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+                  <span>Direct UPI QR</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      upiOn ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                    }`}
+                  >
+                    {upiOn ? 'LIVE' : 'STOPPED'}
+                  </span>
                 </div>
+                <div className="font-headline text-base font-bold text-brand-dark truncate mt-2">
+                  {settings.upi_payee_name || 'DECuise'}
+                </div>
+                <div className="text-[11px] text-muted-text truncate mt-0.5">
+                  {settings.upi_id || 'No UPI ID configured'}
+                </div>
+              </div>
+
+              <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+                  <span>Cash on Delivery</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      codOn ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                    }`}
+                  >
+                    {codOn ? 'LIVE' : 'STOPPED'}
+                  </span>
+                </div>
+                <div className="font-headline text-base font-bold text-brand-dark tabular-nums mt-2">
+                  Max {formatMoney(settings.cod_max_order_minor ?? 500000)}
+                </div>
+                <div className="text-[11px] text-muted-text mt-0.5">Order ceiling per COD</div>
+              </div>
+
+              <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+                  <span>Fees &amp; Taxes</span>
+                  <span className="material-symbols-outlined text-[18px] text-brand-orange">percent</span>
+                </div>
+                <div className="font-headline text-base font-bold text-brand-dark tabular-nums mt-2">
+                  ₹{delivFeePerKmRs}/km · {taxPct}% GST
+                </div>
+                <div className="text-[11px] text-muted-text mt-0.5">
+                  Platform {platPct}% · Comm. {commPct}%
+                </div>
+              </div>
+
+              <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+                  <span>Coupons</span>
+                  <span className="material-symbols-outlined text-[18px] text-emerald-600">local_offer</span>
+                </div>
+                <div className="font-headline text-base font-bold text-brand-dark tabular-nums mt-2">
+                  {activeCouponsCount} Active
+                </div>
+                <div className="text-[11px] text-muted-text mt-0.5">{coupons.length} total created</div>
+              </div>
+            </div>
+
+            {/* Segmented Config Tabs */}
+            <div className="inline-flex flex-wrap items-center gap-1.5 bg-surface border border-brand-light rounded-2xl p-1.5 w-fit shadow-sm">
+              {([
+                { k: 'PAYMENTS', label: 'Payments & Gateways', icon: 'payments' },
+                { k: 'FEES', label: 'Fees & Taxes', icon: 'calculate' },
+                { k: 'COUPONS', label: `Coupons (${coupons.length})`, icon: 'local_offer' },
+              ] as const).map((t) => (
                 <button
+                  key={t.k}
                   type="button"
-                  onClick={() => void togglePaymentMethod(item.key)}
-                  className={`w-full px-4 py-2 rounded-full font-label text-label-sm transition-colors ${
-                    item.enabled
-                      ? 'bg-error/10 text-error border border-error/30 hover:bg-error hover:text-white'
-                      : 'bg-brand-orange text-on-brand-orange hover:bg-orange-hover'
+                  onClick={() => setConfigTab(t.k)}
+                  className={`px-4 py-2 rounded-xl font-label text-xs inline-flex items-center gap-2 transition-colors ${
+                    configTab === t.k
+                      ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+                      : 'text-brand-dark hover:bg-surface-subtle'
                   }`}
                 >
-                  {item.enabled ? `Stop ${item.title}` : `Enable ${item.title}`}
+                  <span className="material-symbols-outlined text-[17px]">{t.icon}</span>
+                  <span>{t.label}</span>
                 </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-          <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Restaurant Settlements</h2>
-          <table className="w-full text-left font-body text-body-sm">
-            <thead><tr className="border-b border-brand-light"><th className="py-2">Restaurant</th><th className="py-2">Net</th><th className="py-2">Status</th><th className="py-2"></th></tr></thead>
-            <tbody>
-              {settlements.map((s) => (
-                <tr key={s.id} className="border-b border-brand-light">
-                  <td className="py-2">{s.restaurant_name || s.restaurant_id}</td>
-                  <td className="py-2 tabular-nums">{formatMoney(s.net_payout_minor)}</td>
-                  <td className="py-2">{s.status}</td>
-                  <td className="py-2">
-                    {s.status === 'PENDING' && (
-                      <button type="button" onClick={() => void apiClient.post(`/api/v1/admin/settlements/${s.id}/complete`).then(load)} className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm">
-                        Settle
-                      </button>
-                    )}
-                  </td>
-                </tr>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
 
-        <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-          <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Rider Payout Requests</h2>
-          <table className="w-full text-left font-body text-body-sm">
-            <thead><tr className="border-b border-brand-light"><th className="py-2">Rider</th><th className="py-2">Amount</th><th className="py-2">Status</th><th className="py-2"></th></tr></thead>
-            <tbody>
-              {payouts.map((p) => (
-                <tr key={p.id} className="border-b border-brand-light">
-                  <td className="py-2">{p.rider_name || p.rider_id}</td>
-                  <td className="py-2 tabular-nums">{formatMoney(p.amount_minor)}</td>
-                  <td className="py-2">{p.status}</td>
-                  <td className="py-2">
-                    {p.status === 'PENDING' && (
-                      <button type="button" onClick={() => void apiClient.post(`/api/v1/admin/payouts/${p.id}/complete`).then(load)} className="px-3 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm">
-                        Mark Paid
-                      </button>
+            {/* TAB 1: PAYMENTS & GATEWAYS */}
+            {configTab === 'PAYMENTS' && (
+              <div className="flex flex-col gap-5">
+                {/* Live Instant Controls */}
+                <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div>
+                      <h2 className="font-headline text-headline-sm text-brand-dark">Live Payment Gateway Controls</h2>
+                      <p className="text-xs text-muted-text mt-0.5">
+                        Instantly enable or pause payment methods shown on customer checkout.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {(
+                      [
+                        {
+                          key: 'upi_enabled' as const,
+                          icon: 'qr_code_2',
+                          title: 'Direct UPI QR',
+                          desc: 'Built-in zero-fee QR code & UPI app intent (GPay, PhonePe, Paytm).',
+                          enabled: upiOn,
+                        },
+                        {
+                          key: 'cod_enabled' as const,
+                          icon: 'payments',
+                          title: 'Cash on Delivery (COD)',
+                          desc: 'Customers pay cash directly to the delivery rider upon arrival.',
+                          enabled: codOn,
+                        },
+                      ]
+                    ).map((item) => (
+                      <div
+                        key={item.key}
+                        className={`p-4 rounded-2xl border flex items-start justify-between gap-4 transition-colors ${
+                          item.enabled
+                            ? 'bg-surface border-brand-light'
+                            : 'bg-surface-subtle/70 border-brand-light/70'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <span
+                            className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 ${
+                              item.enabled ? 'bg-brand-orange/10 text-brand-orange' : 'bg-surface-subtle text-muted-text'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[20px]">{item.icon}</span>
+                          </span>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-headline text-sm font-bold text-brand-dark">{item.title}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-label text-[10px] font-bold ${
+                                  item.enabled ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                                }`}
+                              >
+                                {item.enabled ? 'ENABLED' : 'STOPPED'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-muted-text mt-1 leading-relaxed">{item.desc}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={item.enabled}
+                          onClick={() => void togglePaymentMethod(item.key)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                            item.enabled ? 'bg-emerald-500' : 'bg-gray-300'
+                          }`}
+                          title={item.enabled ? `Pause ${item.title}` : `Enable ${item.title}`}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                              item.enabled ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Detailed Payment Settings Form */}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setPaySaved('');
+                    setPayTestErr('');
+                    setSavingPay(true);
+                    try {
+                      await apiClient.put('/api/v1/admin/settings', settings);
+                      setPaySaved('Payment configuration saved successfully.');
+                    } catch (err) {
+                      setPayTestErr(err instanceof Error ? err.message : 'Failed to save payment settings.');
+                    } finally {
+                      setSavingPay(false);
+                    }
+                  }}
+                  className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-light pb-4">
+                    <div>
+                      <h2 className="font-headline text-headline-sm text-brand-dark">Merchant UPI &amp; COD Configuration</h2>
+                      <p className="text-xs text-muted-text mt-0.5">
+                        Configure receiving UPI details, maximum COD order limit, and optional external OwnPay server.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void testOwnPay()}
+                      className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-xs text-brand-dark hover:border-brand-orange/60 inline-flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">wifi_tethering</span>
+                      <span>Test OwnPay Connection</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light flex flex-col gap-3">
+                      <div className="font-headline text-xs font-bold uppercase tracking-wide text-muted-text">
+                        Cash on Delivery Rules
+                      </div>
+                      <div>
+                        <label className="block font-label text-xs text-brand-dark mb-1.5">
+                          Maximum COD Order Limit (₹)
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="10"
+                            value={Math.round((settings.cod_max_order_minor ?? 500000) / 100)}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                cod_max_order_minor: Math.max(0, Math.round((Number(e.target.value) || 0) * 100)),
+                              })
+                            }
+                            className="w-full rounded-xl bg-surface border border-brand-light pl-8 pr-3.5 py-2.5 text-sm font-semibold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                          />
+                        </div>
+                        <p className="text-[11px] text-muted-text mt-1.5">
+                          Orders above {formatMoney(settings.cod_max_order_minor ?? 500000)} will require online UPI payment.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light flex flex-col gap-3">
+                      <div className="font-headline text-xs font-bold uppercase tracking-wide text-muted-text">
+                        Direct UPI Receiving Account
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-label text-xs text-brand-dark mb-1.5">Merchant UPI ID</label>
+                          <input
+                            placeholder="e.g. merchant@ybl"
+                            value={settings.upi_id ?? ''}
+                            onChange={(e) => setSettings({ ...settings, upi_id: e.target.value })}
+                            className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-label text-xs text-brand-dark mb-1.5">Merchant Payee Name</label>
+                          <input
+                            placeholder="e.g. DECuise"
+                            value={settings.upi_payee_name ?? 'DECuise'}
+                            onChange={(e) => setSettings({ ...settings, upi_payee_name: e.target.value })}
+                            className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-muted-text">
+                        UPI ID is used to generate secure payment intents and is kept private in checkout UI.
+                      </p>
+                    </div>
+                  </div>
+
+                  <details className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <summary className="cursor-pointer font-label text-xs font-bold text-brand-dark select-none">
+                      External OwnPay Server Connector (Optional — self-hosted PHP/MySQL gateway)
+                    </summary>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4 pt-3 border-t border-brand-light/70">
+                      <label className="md:col-span-2 flex items-center gap-2 font-label text-xs text-brand-dark">
+                        <input
+                          type="checkbox"
+                          checked={settings.ownpay_enabled ?? false}
+                          onChange={(e) => setSettings({ ...settings, ownpay_enabled: e.target.checked })}
+                        />
+                        Enable Self-Hosted OwnPay Gateway
+                      </label>
+                      <div>
+                        <label className="block font-label text-[11px] text-muted-text mb-1">Server Base URL</label>
+                        <input
+                          placeholder="https://pay.yourdomain.com"
+                          value={settings.ownpay_base_url ?? ''}
+                          onChange={(e) => setSettings({ ...settings, ownpay_base_url: e.target.value })}
+                          className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-label text-[11px] text-muted-text mb-1">API Key (Bearer Token)</label>
+                        <input
+                          type="password"
+                          placeholder="••••••••••••"
+                          value={settings.ownpay_api_key ?? ''}
+                          onChange={(e) => setSettings({ ...settings, ownpay_api_key: e.target.value })}
+                          className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-label text-[11px] text-muted-text mb-1">Default Gateway Slug</label>
+                        <input
+                          placeholder="Optional slug"
+                          value={settings.ownpay_gateway ?? ''}
+                          onChange={(e) => setSettings({ ...settings, ownpay_gateway: e.target.value })}
+                          className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-label text-[11px] text-muted-text mb-1">Webhook Secret</label>
+                        <input
+                          type="password"
+                          placeholder="••••••••••••"
+                          value={settings.ownpay_webhook_secret ?? ''}
+                          onChange={(e) => setSettings({ ...settings, ownpay_webhook_secret: e.target.value })}
+                          className="w-full rounded-xl bg-surface border border-brand-light px-3.5 py-2 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+                        />
+                      </div>
+                    </div>
+                  </details>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-brand-light">
+                    <button
+                      type="submit"
+                      disabled={savingPay}
+                      className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
+                    >
+                      {savingPay ? 'Saving...' : 'Save Payment Settings'}
+                    </button>
+                    {paySaved && (
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-label text-emerald-700">
+                        <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                        {paySaved}
+                      </span>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {settings && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setPaySaved('');
-            await apiClient.put('/api/v1/admin/settings', settings);
-            setPaySaved('Payment, COD & Decuise Pay settings saved.');
-          }}
-          className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-2 gap-4"
-        >
-          <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-headline text-headline-sm text-brand-dark">Payment Management: COD, Zero-Fee UPI &amp; Decuise Pay</h2>
-              <p className="font-body text-body-sm text-muted-text">Control Cash on Delivery, zero-fee direct UPI payments, and your self-hosted Decuise Pay gateway.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void testOwnPay()}
-              className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark"
-            >
-              Test OwnPay Connection
-            </button>
-          </div>
-
-            <div className="p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light flex flex-col gap-3">
-              <label className="flex items-center gap-2 font-label text-label-md text-brand-dark">
-                <input
-                  type="checkbox"
-                  checked={settings.cod_enabled ?? true}
-                  onChange={(e) => setSettings({ ...settings, cod_enabled: e.target.checked })}
-                />
-                Enable Cash on Delivery (COD)
-              </label>
-              <div>
-                <label className="block font-label text-label-sm mb-1">
-                  Max COD Order Limit (minor units — currently {formatMoney(settings.cod_max_order_minor ?? 500000)})
-                </label>
-                <input
-                  type="number"
-                  value={settings.cod_max_order_minor ?? 500000}
-                  onChange={(e) => setSettings({ ...settings, cod_max_order_minor: Number(e.target.value) })}
-                  className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-                />
+                    {payTestMsg && (
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-label text-emerald-700">
+                        <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                        {payTestMsg}
+                      </span>
+                    )}
+                    {payTestErr && (
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-red-50 border border-red-200 text-xs font-label text-red-700">
+                        <span className="material-symbols-outlined text-[15px]">error</span>
+                        {payTestErr}
+                      </span>
+                    )}
+                  </div>
+                </form>
               </div>
+            )}
+
+            {/* TAB 2: FEES & TAXES */}
+            {configTab === 'FEES' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSaved('');
+                  setSavingFees(true);
+                  try {
+                    await apiClient.put('/api/v1/admin/settings', settings);
+                    setSaved('Platform fee, delivery & tax settings saved.');
+                  } finally {
+                    setSavingFees(false);
+                  }
+                }}
+                className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-5"
+              >
+                <div className="border-b border-brand-light pb-4">
+                  <h2 className="font-headline text-headline-sm text-brand-dark">Platform Fee, Delivery &amp; Tax Settings</h2>
+                  <p className="text-xs text-muted-text mt-0.5">
+                    Changes apply immediately to customer cart billing, checkout totals, and new order settlements.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <label className="block font-label text-xs text-brand-dark mb-2">Delivery Fee (per km)</label>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">₹</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        value={delivFeePerKmRs}
+                        onChange={(e) => {
+                          const paise = Math.max(0, Math.round((Number(e.target.value) || 0) * 100));
+                          setSettings({
+                            ...settings,
+                            delivery_fee_per_km_minor: paise,
+                            default_delivery_fee_minor: paise,
+                          });
+                        }}
+                        className="w-full rounded-xl bg-surface border border-brand-light pl-8 pr-3 py-2.5 text-sm font-bold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <span className="text-[11px] text-muted-text mt-1.5 block">Charged proportionally per km</span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <label className="block font-label text-xs text-brand-dark mb-2">Platform Fee</label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        max={100}
+                        value={platPct}
+                        onChange={(e) => {
+                          const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                          setSettings({
+                            ...settings,
+                            platform_fee_bps: bps,
+                            platform_fee_minor: 0,
+                          });
+                        }}
+                        className="w-full rounded-xl bg-surface border border-brand-light pl-3.5 pr-8 py-2.5 text-sm font-bold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">%</span>
+                    </div>
+                    <span className="text-[11px] text-muted-text mt-1.5 block">Percentage of item subtotal</span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <label className="block font-label text-xs text-brand-dark mb-2">Taxes / GST</label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.05"
+                        min={0}
+                        max={100}
+                        value={taxPct}
+                        onChange={(e) => {
+                          const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                          setSettings({ ...settings, tax_bps: bps });
+                        }}
+                        className="w-full rounded-xl bg-surface border border-brand-light pl-3.5 pr-8 py-2.5 text-sm font-bold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">%</span>
+                    </div>
+                    <span className="text-[11px] text-muted-text mt-1.5 block">Percentage of item subtotal</span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <label className="block font-label text-xs text-brand-dark mb-2">Default Commission</label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        max={100}
+                        value={commPct}
+                        onChange={(e) => {
+                          const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
+                          setSettings({ ...settings, default_commission_bps: bps });
+                        }}
+                        className="w-full rounded-xl bg-surface border border-brand-light pl-3.5 pr-8 py-2.5 text-sm font-bold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">%</span>
+                    </div>
+                    <span className="text-[11px] text-muted-text mt-1.5 block">Default restaurant commission</span>
+                  </div>
+                </div>
+
+                {/* Live Billing Example Preview */}
+                <div className="rounded-2xl bg-surface-subtle border border-brand-light p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-label text-[11px] uppercase text-muted-text">Live Checkout Preview</div>
+                    <div className="text-xs text-brand-dark mt-0.5">
+                      For a <strong>₹500.00</strong> order delivered <strong>2 km</strong> away:
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                    <span>Items: <strong>₹{exItems.toFixed(2)}</strong></span>
+                    <span>Delivery: <strong>₹{exDeliv.toFixed(2)}</strong></span>
+                    <span>Platform: <strong>₹{exPlat.toFixed(2)}</strong></span>
+                    <span>GST: <strong>₹{exTax.toFixed(2)}</strong></span>
+                    <span className="px-3 py-1 rounded-full bg-brand-orange/10 text-brand-orange font-bold">
+                      Total: ₹{exTotal.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-brand-light">
+                  <button
+                    type="submit"
+                    disabled={savingFees}
+                    className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
+                  >
+                    {savingFees ? 'Saving...' : 'Save Fee & Tax Settings'}
+                  </button>
+                  {saved && (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-label text-emerald-700">
+                      <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                      {saved}
+                    </span>
+                  )}
+                </div>
+              </form>
+            )}
+
+            {/* TAB 3: COUPONS & PROMOTIONS */}
+            {configTab === 'COUPONS' && (
+              <div className="flex flex-col gap-5">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setCouponMsg('');
+                    setCouponSaving(true);
+                    try {
+                      const val = Number(couponValue) || 0;
+                      const minOrderMinor = Math.max(0, Math.round((Number(couponMinOrder) || 0) * 100));
+                      const maxDiscMinor = couponMaxDiscount.trim()
+                        ? Math.max(0, Math.round((Number(couponMaxDiscount) || 0) * 100))
+                        : undefined;
+                      await apiClient.post('/api/v1/admin/coupons', {
+                        code: code.trim().toUpperCase(),
+                        description: desc.trim(),
+                        discount_type: couponType,
+                        discount_value: couponType === 'FIXED_MINOR' ? Math.round(val * 100) : Math.round(val),
+                        min_order_minor: minOrderMinor,
+                        max_discount_minor: maxDiscMinor,
+                      });
+                      setCode('');
+                      setDesc('');
+                      setCouponMsg('Coupon created successfully.');
+                      await load();
+                    } finally {
+                      setCouponSaving(false);
+                    }
+                  }}
+                  className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm flex flex-col gap-4"
+                >
+                  <div className="border-b border-brand-light pb-3">
+                    <h2 className="font-headline text-headline-sm text-brand-dark">Create Promotional Coupon</h2>
+                    <p className="text-xs text-muted-text mt-0.5">
+                      Create fixed rupee (₹) or percentage (%) discount codes usable at customer checkout.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-label text-xs text-brand-dark mb-1">Coupon Code</label>
+                      <input
+                        placeholder="e.g. WELCOME50"
+                        value={code}
+                        onChange={(e) => setCode(e.target.value.toUpperCase())}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm font-mono uppercase focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block font-label text-xs text-brand-dark mb-1">Description</label>
+                      <input
+                        placeholder="e.g. Flat ₹50 off on orders above ₹200"
+                        value={desc}
+                        onChange={(e) => setDesc(e.target.value)}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-label text-xs text-brand-dark mb-1">Discount Type</label>
+                      <select
+                        value={couponType}
+                        onChange={(e) => setCouponType(e.target.value as 'FIXED_MINOR' | 'PERCENTAGE')}
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm focus:outline-none focus:border-brand-orange"
+                      >
+                        <option value="FIXED_MINOR">Fixed Amount (₹)</option>
+                        <option value="PERCENTAGE">Percentage (%)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-label text-xs text-brand-dark mb-1">
+                        Discount Value ({couponType === 'FIXED_MINOR' ? '₹' : '%'})
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        step="1"
+                        value={couponValue}
+                        onChange={(e) => setCouponValue(e.target.value)}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-label text-xs text-brand-dark mb-1">Min Order Amount (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="10"
+                        value={couponMinOrder}
+                        onChange={(e) => setCouponMinOrder(e.target.value)}
+                        required
+                        className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    {couponType === 'PERCENTAGE' && (
+                      <div>
+                        <label className="block font-label text-xs text-brand-dark mb-1">Max Discount Cap (₹, optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="10"
+                          placeholder="e.g. 100"
+                          value={couponMaxDiscount}
+                          onChange={(e) => setCouponMaxDiscount(e.target.value)}
+                          className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2 text-sm tabular-nums focus:outline-none focus:border-brand-orange"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-brand-light">
+                    <button
+                      type="submit"
+                      disabled={couponSaving}
+                      className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
+                    >
+                      {couponSaving ? 'Creating...' : 'Create Coupon'}
+                    </button>
+                    {couponMsg && (
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-label text-emerald-700">
+                        <span className="material-symbols-outlined text-[15px]">check_circle</span>
+                        {couponMsg}
+                      </span>
+                    )}
+                  </div>
+                </form>
+
+                <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+                  <h2 className="font-headline text-headline-sm text-brand-dark mb-4">Active Coupons ({coupons.length})</h2>
+                  {coupons.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-muted-text">No coupons created yet.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left font-body text-sm">
+                        <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+                          <tr>
+                            <th className="py-3 px-3">Code</th>
+                            <th className="py-3 px-3">Description</th>
+                            <th className="py-3 px-3">Discount</th>
+                            <th className="py-3 px-3 text-right">Min Order</th>
+                            <th className="py-3 px-3 text-center">Used</th>
+                            <th className="py-3 px-3">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-brand-light/70">
+                          {coupons.map((c) => (
+                            <tr key={c.id} className="hover:bg-surface-subtle/60 transition-colors">
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span className="px-2.5 py-1 rounded-lg bg-brand-orange/10 text-brand-orange font-mono text-xs font-bold">
+                                  {c.code}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-xs text-brand-dark">{c.description}</td>
+                              <td className="py-3 px-3 text-xs font-bold text-brand-dark whitespace-nowrap">
+                                {c.discount_type === 'FIXED_MINOR'
+                                  ? formatMoney(c.discount_value)
+                                  : `${c.discount_value}%`}
+                              </td>
+                              <td className="py-3 px-3 text-xs tabular-nums text-right text-muted-text whitespace-nowrap">
+                                {formatMoney(c.min_order_minor)}
+                              </td>
+                              <td className="py-3 px-3 text-xs tabular-nums text-center text-brand-dark whitespace-nowrap">
+                                {c.used_count ?? 0}
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    c.is_active !== false
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-gray-100 text-muted-text border border-brand-light'
+                                  }`}
+                                >
+                                  {c.is_active !== false ? 'ACTIVE' : 'INACTIVE'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {mode !== 'config' && (() => {
+        const isSettledStatus = (st: string) => ['SETTLED', 'PAID', 'COMPLETED'].includes((st || '').toUpperCase());
+        const isPaidPayout = (st: string) => ['PAID', 'COMPLETED', 'SETTLED'].includes((st || '').toUpperCase());
+
+        const totalGross = settlements.reduce((sum, s) => sum + (s.gross_sales_minor || 0), 0);
+        const totalCommission = settlements.reduce((sum, s) => sum + (s.commission_minor || 0), 0);
+        const pendingSettleRows = settlements.filter((s) => !isSettledStatus(s.status));
+        const settledRows = settlements.filter((s) => isSettledStatus(s.status));
+        const pendingSettleMinor = pendingSettleRows.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+        const settledMinor = settledRows.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+
+        const uniqueRestKey = (s: RestaurantSettlement) => s.restaurant_id || s.restaurant_name || s.id;
+        const uniqueAllRestaurantsCount = new Set(settlements.map(uniqueRestKey)).size;
+        const uniquePendingRestaurantsCount = new Set(pendingSettleRows.map(uniqueRestKey)).size;
+        const uniqueSettledRestaurantsCount = new Set(
+          settlements
+            .map(uniqueRestKey)
+            .filter((k) => !pendingSettleRows.some((ps) => uniqueRestKey(ps) === k))
+        ).size;
+
+        const pendingPayoutRows = payouts.filter((p) => !isPaidPayout(p.status));
+        const paidPayoutRows = payouts.filter((p) => isPaidPayout(p.status));
+        const pendingPayoutMinor = pendingPayoutRows.reduce((sum, p) => sum + (p.amount_minor || 0), 0);
+        const paidPayoutMinor = paidPayoutRows.reduce((sum, p) => sum + (p.amount_minor || 0), 0);
+        const totalPayoutMinor = payouts.reduce((sum, p) => sum + (p.amount_minor || 0), 0);
+        const commPct = totalGross > 0 ? Math.round((totalCommission / totalGross) * 100) : 0;
+
+        const sq = settleQuery.trim().toLowerCase();
+        const filteredSettlements = settlements.filter((s) => {
+          if (settleFilter === 'PENDING' && isSettledStatus(s.status)) return false;
+          if (settleFilter === 'SETTLED' && !isSettledStatus(s.status)) return false;
+          if (!sq) return true;
+          return (
+            (s.restaurant_name || '').toLowerCase().includes(sq) ||
+            (s.id || '').toLowerCase().includes(sq) ||
+            (s.status || '').toLowerCase().includes(sq)
+          );
+        });
+
+        const filteredPayouts = payouts.filter((p) => {
+          if (payoutFilter === 'PENDING' && isPaidPayout(p.status)) return false;
+          if (payoutFilter === 'PAID' && !isPaidPayout(p.status)) return false;
+          return true;
+        });
+
+        const shortId = (id: string) => (id && id.length > 10 ? `#${id.slice(-8).toUpperCase()}` : id || '—');
+
+        return (
+          <div className="flex flex-col gap-5">
+            {/* Top Switch Tabs: Restaurants vs Riders */}
+            <div className="inline-flex items-center gap-1.5 bg-surface border border-brand-light rounded-2xl p-1.5 w-fit shadow-sm">
+              <button
+                type="button"
+                onClick={() => setFinanceTab('RESTAURANTS')}
+                className={`px-4 py-2 rounded-xl font-label text-xs inline-flex items-center gap-2 transition-colors ${
+                  financeTab === 'RESTAURANTS'
+                    ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+                    : 'text-brand-dark hover:bg-surface-subtle'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[17px]">storefront</span>
+                <span>Restaurants ({uniqueAllRestaurantsCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFinanceTab('RIDERS')}
+                className={`px-4 py-2 rounded-xl font-label text-xs inline-flex items-center gap-2 transition-colors ${
+                  financeTab === 'RIDERS'
+                    ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+                    : 'text-brand-dark hover:bg-surface-subtle'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[17px]">two_wheeler</span>
+                <span>Riders ({payouts.length})</span>
+              </button>
             </div>
 
-          <div className="p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light flex flex-col gap-3">
-            <label className="flex items-center gap-2 font-label text-label-md text-brand-dark">
-              <input
-                type="checkbox"
-                checked={settings.upi_enabled ?? true}
-                onChange={(e) => setSettings({ ...settings, upi_enabled: e.target.checked })}
-              />
-              Enable Zero-Fee Direct UPI
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                placeholder="Merchant UPI ID (hidden from customers)"
-                value={settings.upi_id ?? ''}
-                onChange={(e) => setSettings({ ...settings, upi_id: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-              <input
-                placeholder="Payee Name (e.g. decuIse)"
-                value={settings.upi_payee_name ?? 'decuIse'}
-                onChange={(e) => setSettings({ ...settings, upi_payee_name: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-            </div>
-          </div>
+            {financeTab === 'RESTAURANTS' && (
+              <>
+                {/* Restaurant KPI Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Gross Sales</span>
+                      <span className="material-symbols-outlined text-[18px] text-brand-orange">trending_up</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+                      {formatMoney(totalGross)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">
+                      {uniqueAllRestaurantsCount} {uniqueAllRestaurantsCount === 1 ? 'restaurant' : 'restaurants'}
+                    </div>
+                  </div>
 
-          <details className="md:col-span-2 p-4 rounded-DEFAULT bg-surface-subtle border border-brand-light">
-            <summary className="cursor-pointer font-label text-label-md text-brand-dark">
-              External OwnPay Server Connector (Optional — only if you host OwnPay on a PHP/MySQL server)
-            </summary>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
-              <label className="md:col-span-2 flex items-center gap-2 font-label text-label-sm text-brand-dark">
-                <input
-                  type="checkbox"
-                  checked={settings.ownpay_enabled ?? false}
-                  onChange={(e) => setSettings({ ...settings, ownpay_enabled: e.target.checked })}
-                />
-                Enable Self-Hosted OwnPay Gateway
-              </label>
-              <input
-                placeholder="OwnPay Server URL (e.g. https://pay.yourdomain.com)"
-                value={settings.ownpay_base_url ?? ''}
-                onChange={(e) => setSettings({ ...settings, ownpay_base_url: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-              <input
-                type="password"
-                placeholder="OwnPay API Key (Bearer token)"
-                value={settings.ownpay_api_key ?? ''}
-                onChange={(e) => setSettings({ ...settings, ownpay_api_key: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-              <input
-                placeholder="Default OwnPay Gateway Slug (optional)"
-                value={settings.ownpay_gateway ?? ''}
-                onChange={(e) => setSettings({ ...settings, ownpay_gateway: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-              <input
-                type="password"
-                placeholder="OwnPay Webhook Secret"
-                value={settings.ownpay_webhook_secret ?? ''}
-                onChange={(e) => setSettings({ ...settings, ownpay_webhook_secret: e.target.value })}
-                className="w-full rounded-DEFAULT bg-surface border border-brand-light px-3 py-2 text-body-md"
-              />
-            </div>
-          </details>
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Commission</span>
+                      <span className="material-symbols-outlined text-[18px] text-muted-text">percent</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+                      {formatMoney(totalCommission)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">{commPct}% effective rate</div>
+                  </div>
 
-          <div className="md:col-span-2 flex flex-wrap items-center gap-3">
-            <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">
-              Save Payment Settings
-            </button>
-            {paySaved && <span className="font-label text-label-sm text-success">{paySaved}</span>}
-            {payTestMsg && <span className="font-label text-label-sm text-success">{payTestMsg}</span>}
-            {payTestErr && <span className="font-label text-label-sm text-error">{payTestErr}</span>}
-          </div>
-        </form>
-      )}
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Pending Payout</span>
+                      <span className="material-symbols-outlined text-[18px] text-amber-600">schedule</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-amber-700 tabular-nums mt-1.5">
+                      {formatMoney(pendingSettleMinor)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">
+                      {uniquePendingRestaurantsCount} {uniquePendingRestaurantsCount === 1 ? 'restaurant' : 'restaurants'} awaiting
+                    </div>
+                  </div>
 
-      {settings && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await apiClient.put('/api/v1/admin/settings', settings);
-            setSaved('Billing & fee settings updated.');
-          }}
-          className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
-        >
-          <div className="sm:col-span-2 lg:col-span-4">
-            <h2 className="font-headline text-headline-sm text-brand-dark">Platform Fee, Delivery &amp; Tax Settings</h2>
-            <p className="font-body text-[12px] text-muted-text mt-0.5">
-              Changes apply instantly to customer cart billing &amp; checkout.
-            </p>
-          </div>
-          <div>
-            <label className="block font-label text-label-sm mb-1">Delivery Fee (1 km = ₹)</label>
-            <input
-              type="number"
-              step="0.5"
-              min={0}
-              value={((settings.delivery_fee_per_km_minor ?? settings.default_delivery_fee_minor ?? 0) / 100)}
-              onChange={(e) => {
-                const paise = Math.max(0, Math.round((Number(e.target.value) || 0) * 100));
-                setSettings({
-                  ...settings,
-                  delivery_fee_per_km_minor: paise,
-                  default_delivery_fee_minor: paise,
-                });
-              }}
-              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
-            />
-            <span className="font-body text-[11px] text-muted-text mt-1 block">
-              Charged proportionally per km
-            </span>
-          </div>
-          <div>
-            <label className="block font-label text-label-sm mb-1">Platform Fee (%)</label>
-            <input
-              type="number"
-              step="0.1"
-              min={0}
-              max={100}
-              value={((settings.platform_fee_bps ?? 0) / 100)}
-              onChange={(e) => {
-                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
-                setSettings({
-                  ...settings,
-                  platform_fee_bps: bps,
-                  platform_fee_minor: 0,
-                });
-              }}
-              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
-            />
-            <span className="font-body text-[11px] text-muted-text mt-1 block">
-              Percentage of item subtotal
-            </span>
-          </div>
-          <div>
-            <label className="block font-label text-label-sm mb-1">Taxes / GST (%)</label>
-            <input
-              type="number"
-              step="0.05"
-              min={0}
-              max={100}
-              value={((settings.tax_bps ?? 0) / 100)}
-              onChange={(e) => {
-                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
-                setSettings({
-                  ...settings,
-                  tax_bps: bps,
-                });
-              }}
-              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
-            />
-            <span className="font-body text-[11px] text-muted-text mt-1 block">
-              Percentage of subtotal
-            </span>
-          </div>
-          <div>
-            <label className="block font-label text-label-sm mb-1">Default Commission (%)</label>
-            <input
-              type="number"
-              step="0.1"
-              min={0}
-              max={100}
-              value={((settings.default_commission_bps ?? 0) / 100)}
-              onChange={(e) => {
-                const bps = Math.max(0, Math.min(10000, Math.round((Number(e.target.value) || 0) * 100)));
-                setSettings({
-                  ...settings,
-                  default_commission_bps: bps,
-                });
-              }}
-              className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md"
-            />
-            <span className="font-body text-[11px] text-muted-text mt-1 block">
-              Default restaurant commission
-            </span>
-          </div>
-          <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-3">
-            <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Save Settings</button>
-            {saved && <span className="font-label text-label-sm text-success">{saved}</span>}
-          </div>
-        </form>
-      )}
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Settled Paid</span>
+                      <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-emerald-700 tabular-nums mt-1.5">
+                      {formatMoney(settledMinor)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">
+                      {uniqueSettledRestaurantsCount} {uniqueSettledRestaurantsCount === 1 ? 'restaurant' : 'restaurants'} settled
+                    </div>
+                  </div>
+                </div>
 
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-        <h2 className="font-headline text-headline-sm text-brand-dark mb-3">Coupons &amp; Promotions</h2>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await apiClient.post('/api/v1/admin/coupons', { code, description: desc, discount_type: 'FIXED_MINOR', discount_value: 500, min_order_minor: 2000 });
-            setCode(''); setDesc('');
-            await load();
-          }}
-          className="flex flex-wrap gap-2 mb-4"
-        >
-          <input placeholder="Coupon Code" value={code} onChange={(e) => setCode(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
-          <input placeholder="Description" value={desc} onChange={(e) => setDesc(e.target.value)} required className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md" />
-          <button type="submit" className="px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">Create ₹5 Coupon</button>
-        </form>
-        <div className="flex flex-wrap gap-2">
-          {coupons.map((c) => (
-            <span key={c.id} className="px-3 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm">
-              {c.code} — {c.description}
-            </span>
-          ))}
-        </div>
-      </div>
+                {/* Restaurant Settlements */}
+                <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-headline text-headline-sm text-brand-dark">Restaurant Settlements</h2>
+                  <p className="text-xs text-muted-text mt-0.5">
+                    Review gross sales, platform commissions, and mark partner payouts as settled.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={settleQuery}
+                    onChange={(e) => setSettleQuery(e.target.value)}
+                    placeholder="Search restaurant or ref..."
+                    className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark w-52 focus:outline-none focus:border-brand-orange"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void load()}
+                    className="px-3.5 py-1.5 rounded-full border border-brand-light text-xs font-label text-brand-dark hover:bg-surface-subtle"
+                  >
+                    Refresh
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 mb-4">
+                {([
+                  { k: 'ALL', label: `All (${uniqueAllRestaurantsCount})` },
+                  { k: 'PENDING', label: `Pending (${uniquePendingRestaurantsCount})` },
+                  { k: 'SETTLED', label: `Settled (${uniqueSettledRestaurantsCount})` },
+                ] as const).map((t) => (
+                  <button
+                    key={t.k}
+                    type="button"
+                    onClick={() => setSettleFilter(t.k)}
+                    className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                      settleFilter === t.k
+                        ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                        : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-body text-sm">
+                  <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+                    <tr>
+                      <th className="py-3 px-3">Restaurant</th>
+                      <th className="py-3 px-3 text-center">Orders</th>
+                      <th className="py-3 px-3 text-right">Total Gross</th>
+                      <th className="py-3 px-3 text-right">Total Commission</th>
+                      <th className="py-3 px-3 text-right">Total Net Payout</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-brand-light/70">
+                    {(() => {
+                      const groupedMap = new Map<
+                        string,
+                        {
+                          restaurantId: string;
+                          restaurantName: string;
+                          count: number;
+                          gross: number;
+                          commission: number;
+                          net: number;
+                          pendingIds: string[];
+                          pendingNet: number;
+                        }
+                      >();
+                      for (const s of filteredSettlements) {
+                        const key = s.restaurant_id || s.restaurant_name || s.id;
+                        const existing = groupedMap.get(key) || {
+                          restaurantId: key,
+                          restaurantName: s.restaurant_name || s.restaurant_id,
+                          count: 0,
+                          gross: 0,
+                          commission: 0,
+                          net: 0,
+                          pendingIds: [],
+                          pendingNet: 0,
+                        };
+                        existing.count += 1;
+                        existing.gross += s.gross_sales_minor || 0;
+                        existing.commission += s.commission_minor || 0;
+                        existing.net += s.net_payout_minor || 0;
+                        if (!isSettledStatus(s.status)) {
+                          existing.pendingIds.push(s.id);
+                          existing.pendingNet += s.net_payout_minor || 0;
+                        }
+                        groupedMap.set(key, existing);
+                      }
+                      const groupedRows = Array.from(groupedMap.values());
+                      if (groupedRows.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={7} className="py-10 text-center text-sm text-muted-text">
+                              No restaurant settlements match this filter.
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return groupedRows.map((g) => {
+                        const hasPending = g.pendingIds.length > 0;
+                        const isBusy = settlingRestId === g.restaurantId;
+                        return (
+                          <tr key={g.restaurantId} className="hover:bg-surface-subtle/60 transition-colors">
+                            <td className="py-3.5 px-3 font-label text-sm font-bold text-brand-dark whitespace-nowrap">
+                              {g.restaurantName}
+                            </td>
+                            <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                              <span className="px-2.5 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs text-brand-dark">
+                                {g.count} {g.count === 1 ? 'order' : 'orders'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-3 text-xs tabular-nums text-right text-brand-dark whitespace-nowrap">
+                              {formatMoney(g.gross)}
+                            </td>
+                            <td className="py-3.5 px-3 text-xs tabular-nums text-right text-muted-text whitespace-nowrap">
+                              {formatMoney(g.commission)}
+                            </td>
+                            <td className="py-3.5 px-3 text-sm font-bold tabular-nums text-right text-emerald-700 whitespace-nowrap">
+                              {formatMoney(g.net)}
+                            </td>
+                            <td className="py-3.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${
+                                  hasPending
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {hasPending ? `PENDING (${g.pendingIds.length})` : 'SETTLED'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                              {hasPending ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setSettlingRestId(g.restaurantId);
+                                    try {
+                                      await Promise.all(
+                                        g.pendingIds.map((sid) =>
+                                          apiClient.post(`/api/v1/admin/settlements/${sid}/complete`)
+                                        )
+                                      );
+                                      await load();
+                                    } finally {
+                                      setSettlingRestId(null);
+                                    }
+                                  }}
+                                  className="px-4 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs hover:opacity-95 disabled:opacity-50"
+                                >
+                                  {isBusy ? 'Settling...' : `Settle All (${formatMoney(g.pendingNet)})`}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-700 font-label">All Paid</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      });
+                    })()}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+              </>
+            )}
+
+            {financeTab === 'RIDERS' && (
+              <>
+                {/* Rider KPI Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Total Requests</span>
+                      <span className="material-symbols-outlined text-[18px] text-brand-orange">two_wheeler</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+                      {formatMoney(totalPayoutMinor)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">{payouts.length} payout requests</div>
+                  </div>
+
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Pending Payout</span>
+                      <span className="material-symbols-outlined text-[18px] text-amber-600">schedule</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-amber-700 tabular-nums mt-1.5">
+                      {formatMoney(pendingPayoutMinor)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">{pendingPayoutRows.length} awaiting</div>
+                  </div>
+
+                  <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+                    <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+                      <span>Completed Paid</span>
+                      <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
+                    </div>
+                    <div className="font-headline text-xl font-bold text-emerald-700 tabular-nums mt-1.5">
+                      {formatMoney(paidPayoutMinor)}
+                    </div>
+                    <div className="text-[11px] text-muted-text mt-0.5">{paidPayoutRows.length} completed</div>
+                  </div>
+                </div>
+
+                {/* Rider Payout Requests */}
+                <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-headline text-headline-sm text-brand-dark">Rider Payout Requests</h2>
+                  <p className="text-xs text-muted-text mt-0.5">
+                    Approve and complete withdrawal requests submitted by delivery partners.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {([
+                    { k: 'ALL', label: `All (${payouts.length})` },
+                    { k: 'PENDING', label: `Pending (${pendingPayoutRows.length})` },
+                    { k: 'PAID', label: `Completed (${payouts.length - pendingPayoutRows.length})` },
+                  ] as const).map((t) => (
+                    <button
+                      key={t.k}
+                      type="button"
+                      onClick={() => setPayoutFilter(t.k)}
+                      className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                        payoutFilter === t.k
+                          ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                          : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredPayouts.length === 0 ? (
+                <div className="py-10 text-center flex flex-col items-center gap-2">
+                  <span className="w-11 h-11 rounded-full bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[22px]">two_wheeler</span>
+                  </span>
+                  <div className="font-headline text-sm font-bold text-brand-dark mt-1">
+                    No rider payout requests
+                  </div>
+                  <p className="text-xs text-muted-text">
+                    When a rider requests a payout, it will appear here for review and settlement.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left font-body text-sm">
+                    <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+                      <tr>
+                        <th className="py-3 px-3">Rider</th>
+                        <th className="py-3 px-3">Ref</th>
+                        <th className="py-3 px-3 text-right">Amount</th>
+                        <th className="py-3 px-3">Status</th>
+                        <th className="py-3 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-brand-light/70">
+                      {filteredPayouts.map((p) => {
+                        const paid = isPaidPayout(p.status);
+                        return (
+                          <tr key={p.id} className="hover:bg-surface-subtle/60 transition-colors">
+                            <td className="py-3 px-3 font-label text-xs font-bold text-brand-dark whitespace-nowrap">
+                              {p.rider_name || p.rider_id}
+                            </td>
+                            <td className="py-3 px-3 font-mono text-xs text-muted-text whitespace-nowrap">
+                              {shortId(p.id)}
+                            </td>
+                            <td className="py-3 px-3 text-xs font-bold tabular-nums text-right text-brand-dark whitespace-nowrap">
+                              {formatMoney(p.amount_minor)}
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${
+                                  paid
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                }`}
+                              >
+                                {p.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-right whitespace-nowrap">
+                              {!paid ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void apiClient.post(`/api/v1/admin/payouts/${p.id}/complete`).then(load)}
+                                  className="px-3.5 py-1 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs hover:opacity-95"
+                                >
+                                  Mark Paid
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-700 font-label">Completed</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
     </div>
   );
 };
+
+export const AdminFinancePage: React.FC = () => <AdminFinanceAndConfigPage mode="finance" />;
+export const AdminConfigPage: React.FC = () => <AdminFinanceAndConfigPage mode="config" />;
 
 type AdminSupportTicketRow = SupportTicket & {
   user_full_name?: string;

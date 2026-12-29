@@ -5,9 +5,14 @@ import { PushNotificationBridge } from './components/PushNotificationBridge';
 import {
   RiderDashboardPage,
   RiderEarningsPage,
+  RiderEditProfilePage,
   RiderHistoryPage,
   RiderLoginPage,
+  RiderNotificationsPage,
+  RiderPayoutAccountPage,
   RiderProfilePage,
+  RiderSupportPage,
+  RiderVehiclePage,
 } from './pages/RiderPages';
 
 const ProtectedRider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -28,6 +33,11 @@ export const App: React.FC = () => (
         <Route path="/history" element={<ProtectedRider><RiderHistoryPage /></ProtectedRider>} />
         <Route path="/earnings" element={<ProtectedRider><RiderEarningsPage /></ProtectedRider>} />
         <Route path="/profile" element={<ProtectedRider><RiderProfilePage /></ProtectedRider>} />
+        <Route path="/profile/edit" element={<ProtectedRider><RiderEditProfilePage /></ProtectedRider>} />
+        <Route path="/profile/vehicle" element={<ProtectedRider><RiderVehiclePage /></ProtectedRider>} />
+        <Route path="/profile/payout" element={<ProtectedRider><RiderPayoutAccountPage /></ProtectedRider>} />
+        <Route path="/profile/notifications" element={<ProtectedRider><RiderNotificationsPage /></ProtectedRider>} />
+        <Route path="/profile/support" element={<ProtectedRider><RiderSupportPage /></ProtectedRider>} />
       </Routes>
     </AuthProvider>
   </BrowserRouter>

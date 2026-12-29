@@ -5,9 +5,10 @@ import { AdminShell } from './components/AdminShell';
 import {
   AdminAssignmentsPage,
   AdminAuditLogsPage,
+  AdminConfigPage,
   AdminCustomersPage,
   AdminDashboardPage,
-  AdminFinanceAndConfigPage,
+  AdminFinancePage,
   AdminLoginPage,
   AdminOrdersAndCustomersPage,
   AdminPricingCommissionPage,
@@ -39,7 +40,8 @@ export const App: React.FC = () => (
         <Route path="/assignments" element={<ProtectedAdmin title="Delivery Assignments"><AdminAssignmentsPage /></ProtectedAdmin>} />
         <Route path="/notifications" element={<ProtectedAdmin title="Notification Management"><NotificationManagementPage /></ProtectedAdmin>} />
         <Route path="/pricing-commission" element={<ProtectedAdmin title="Pricing & Commission Algorithm"><AdminPricingCommissionPage /></ProtectedAdmin>} />
-        <Route path="/finance" element={<ProtectedAdmin title="Finance & Platform Config"><AdminFinanceAndConfigPage /></ProtectedAdmin>} />
+        <Route path="/finance" element={<ProtectedAdmin title="Finance"><AdminFinancePage /></ProtectedAdmin>} />
+        <Route path="/config" element={<ProtectedAdmin title="Platform Config"><AdminConfigPage /></ProtectedAdmin>} />
         <Route path="/refunds" element={<ProtectedAdmin title="Refunds & Reports"><AdminRefundsPage /></ProtectedAdmin>} />
         <Route path="/support" element={<ProtectedAdmin title="Support Tickets"><AdminSupportTicketsPage /></ProtectedAdmin>} />
         <Route path="/audit" element={<ProtectedAdmin title="Audit Logs"><AdminAuditLogsPage /></ProtectedAdmin>} />
@@ -48,8 +50,8 @@ export const App: React.FC = () => (
         <Route path="/restaurant-applications" element={<Navigate to="/restaurants" replace />} />
         <Route path="/rider-applications" element={<Navigate to="/riders" replace />} />
         <Route path="/settlements" element={<Navigate to="/finance" replace />} />
-        <Route path="/coupons" element={<Navigate to="/finance" replace />} />
-        <Route path="/settings" element={<Navigate to="/finance" replace />} />
+        <Route path="/coupons" element={<Navigate to="/config" replace />} />
+        <Route path="/settings" element={<Navigate to="/config" replace />} />
         <Route path="/governance" element={<Navigate to="/support" replace />} />
         <Route path="/profile" element={<Navigate to="/support" replace />} />
       </Routes>

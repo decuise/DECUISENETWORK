@@ -91,6 +91,9 @@ export interface RiderRouteMapProps {
   dropoffLat?: number | null;
   dropoffLng?: number | null;
   status: string;
+  orderNumber?: string;
+  customerName?: string;
+  customerPhone?: string;
 }
 
 function isValidCoord(lat?: number | null, lng?: number | null): boolean {
@@ -101,6 +104,32 @@ function isValidCoord(lat?: number | null, lng?: number | null): boolean {
     Number.isFinite(lng) &&
     (lat !== 0 || lng !== 0)
   );
+}
+
+function formatDistance(meters: number): string {
+  if (!Number.isFinite(meters) || meters <= 0) return '';
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const mins = Math.max(1, Math.round(seconds / 60));
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+function haversineMeters(a: [number, number], b: [number, number]): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(b[0] - a[0]);
+  const dLng = toRad(b[1] - a[1]);
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLng / 2);
+  const h = s1 * s1 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * s2 * s2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
 export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
@@ -114,14 +143,33 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
   dropoffLat,
   dropoffLng,
   status,
+  orderNumber,
+  customerName,
+  customerPhone,
 }) => {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [routeMeta, setRouteMeta] = useState<{ distance: string; eta: string; direct?: boolean } | null>(null);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const fullContainerRef = useRef<HTMLDivElement | null>(null);
+
   const mapRef = useRef<L.Map | null>(null);
   const routeRef = useRef<L.Polyline | null>(null);
+  const routeCasingRef = useRef<L.Polyline | null>(null);
   const riderMarkerRef = useRef<L.Marker | null>(null);
   const restMarkerRef = useRef<L.Marker | null>(null);
   const homeMarkerRef = useRef<L.Marker | null>(null);
   const lastRouteKeyRef = useRef('');
+
+  const fullMapRef = useRef<L.Map | null>(null);
+  const fullRouteRef = useRef<L.Polyline | null>(null);
+  const fullRouteCasingRef = useRef<L.Polyline | null>(null);
+  const fullRiderMarkerRef = useRef<L.Marker | null>(null);
+  const fullRestMarkerRef = useRef<L.Marker | null>(null);
+  const fullHomeMarkerRef = useRef<L.Marker | null>(null);
+
+  const routeLatLngsRef = useRef<[number, number][] | null>(null);
+  const routeIsDashedRef = useRef(false);
 
   const [restCoords, setRestCoords] = useState<{ lat: number; lng: number } | null>(() =>
     isValidCoord(restaurantLat, restaurantLng) ? { lat: restaurantLat!, lng: restaurantLng! } : null
@@ -153,6 +201,22 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
     };
   }, [restaurantName, restaurantQuery, restaurantLat, restaurantLng, dropoffAddress, dropoffLat, dropoffLng]);
 
+  // Lock body scroll and support Escape key while fullscreen map is open
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen]);
+
+  // Mount inline map
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
@@ -172,6 +236,7 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
       map.remove();
       mapRef.current = null;
       routeRef.current = null;
+      routeCasingRef.current = null;
       riderMarkerRef.current = null;
       restMarkerRef.current = null;
       homeMarkerRef.current = null;
@@ -179,57 +244,143 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const hasRider =
-      typeof riderLat === 'number' &&
-      typeof riderLng === 'number' &&
-      Number.isFinite(riderLat) &&
-      Number.isFinite(riderLng) &&
-      (riderLat !== 0 || riderLng !== 0);
-
+  // Helper to apply markers + route to a given Leaflet map instance
+  const syncMapInstance = (
+    map: L.Map,
+    refs: {
+      route: React.MutableRefObject<L.Polyline | null>;
+      casing: React.MutableRefObject<L.Polyline | null>;
+      rider: React.MutableRefObject<L.Marker | null>;
+      rest: React.MutableRefObject<L.Marker | null>;
+      home: React.MutableRefObject<L.Marker | null>;
+    },
+    padding: [number, number]
+  ) => {
+    const hasRider = isValidCoord(riderLat, riderLng);
     const points: [number, number][] = [];
+    const isDelivering = status === 'OUT_FOR_DELIVERY' || status === 'PICKED_UP';
 
     if (homeCoords) {
       const pos: [number, number] = [homeCoords.lat, homeCoords.lng];
       points.push(pos);
-      if (!homeMarkerRef.current) {
-        homeMarkerRef.current = L.marker(pos, { icon: createHomeIcon() }).addTo(map);
+      if (!refs.home.current) {
+        refs.home.current = L.marker(pos, { icon: createHomeIcon(), zIndexOffset: 200 }).addTo(map);
       } else {
-        homeMarkerRef.current.setLatLng(pos);
+        refs.home.current.setLatLng(pos);
       }
     }
 
-    if (restCoords) {
+    // Always show restaurant pin during pickup; keep it visible during delivery only if no rider GPS yet or fullscreen
+    if (restCoords && (!isDelivering || !hasRider || isFullscreen)) {
       const pos: [number, number] = [restCoords.lat, restCoords.lng];
-      points.push(pos);
-      if (!restMarkerRef.current) {
-        restMarkerRef.current = L.marker(pos, { icon: createRestaurantIcon(restaurantName) }).addTo(map);
+      if (!isDelivering || !hasRider) points.push(pos);
+      if (!refs.rest.current) {
+        refs.rest.current = L.marker(pos, { icon: createRestaurantIcon(restaurantName), zIndexOffset: 100 }).addTo(map);
       } else {
-        restMarkerRef.current.setLatLng(pos);
+        refs.rest.current.setLatLng(pos);
       }
+    } else if (refs.rest.current && isDelivering && hasRider && !isFullscreen) {
+      refs.rest.current.remove();
+      refs.rest.current = null;
     }
 
     if (hasRider) {
       const pos: [number, number] = [riderLat!, riderLng!];
       points.push(pos);
-      if (!riderMarkerRef.current) {
-        riderMarkerRef.current = L.marker(pos, { icon: createRiderIcon() }).addTo(map);
+      if (!refs.rider.current) {
+        refs.rider.current = L.marker(pos, { icon: createRiderIcon(), zIndexOffset: 300 }).addTo(map);
       } else {
-        riderMarkerRef.current.setLatLng(pos);
+        refs.rider.current.setLatLng(pos);
       }
     }
 
-    // Decide route leg:
-    // - PICKED_UP / OUT_FOR_DELIVERY + GPS: live Rider -> Customer (dropoff)
-    // - RIDER_ASSIGNED + GPS: live Rider -> Restaurant (pickup)
-    // - Fallback: Restaurant -> Customer
+    if (routeLatLngsRef.current && routeLatLngsRef.current.length >= 2) {
+      const latlngs = routeLatLngsRef.current;
+      const dashed = routeIsDashedRef.current;
+      if (refs.casing.current) {
+        refs.casing.current.setLatLngs(latlngs);
+      } else {
+        refs.casing.current = L.polyline(latlngs, {
+          color: '#FFFFFF',
+          weight: 8,
+          opacity: 0.9,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(map);
+      }
+      if (refs.route.current) {
+        refs.route.current.setLatLngs(latlngs);
+        refs.route.current.setStyle({ dashArray: dashed ? '8, 8' : undefined });
+      } else {
+        refs.route.current = L.polyline(latlngs, {
+          color: '#D95326',
+          weight: 5,
+          opacity: 0.96,
+          lineCap: 'round',
+          lineJoin: 'round',
+          dashArray: dashed ? '8, 8' : undefined,
+        }).addTo(map);
+      }
+      map.fitBounds(L.latLngBounds(latlngs).extend(points), { padding, maxZoom: 17 });
+    } else if (points.length >= 2) {
+      map.fitBounds(L.latLngBounds(points), { padding, maxZoom: 17 });
+    } else if (points.length === 1) {
+      map.setView(points[0], 16);
+    }
+  };
+
+  // Mount fullscreen map when opened
+  useEffect(() => {
+    if (!isFullscreen || !fullContainerRef.current) return;
+    if (fullMapRef.current) return;
+    const map = L.map(fullContainerRef.current, {
+      center: DEFAULT_CENTER,
+      zoom: 15,
+      zoomControl: false,
+    });
+    L.control.zoom({ position: 'topright' }).addTo(map);
+    L.tileLayer(CLEAN_TILE_URL, {
+      attribution: CLEAN_ATTRIBUTION,
+      maxZoom: 19,
+    }).addTo(map);
+    fullMapRef.current = map;
+
+    const t = setTimeout(() => {
+      map.invalidateSize();
+      syncMapInstance(
+        map,
+        {
+          route: fullRouteRef,
+          casing: fullRouteCasingRef,
+          rider: fullRiderMarkerRef,
+          rest: fullRestMarkerRef,
+          home: fullHomeMarkerRef,
+        },
+        [64, 120]
+      );
+    }, 120);
+
+    return () => {
+      clearTimeout(t);
+      map.remove();
+      fullMapRef.current = null;
+      fullRouteRef.current = null;
+      fullRouteCasingRef.current = null;
+      fullRiderMarkerRef.current = null;
+      fullRestMarkerRef.current = null;
+      fullHomeMarkerRef.current = null;
+    };
+  }, [isFullscreen]);
+
+  // Fetch route & update both inline and fullscreen maps
+  useEffect(() => {
+    const hasRider = isValidCoord(riderLat, riderLng);
+    const isDelivering = status === 'OUT_FOR_DELIVERY' || status === 'PICKED_UP';
+
     let origin: [number, number] | null = null;
     let destination: [number, number] | null = null;
 
-    if ((status === 'OUT_FOR_DELIVERY' || status === 'PICKED_UP') && hasRider && homeCoords) {
+    if (isDelivering && hasRider && homeCoords) {
       origin = [riderLat!, riderLng!];
       destination = [homeCoords.lat, homeCoords.lng];
     } else if (status === 'RIDER_ASSIGNED' && hasRider && restCoords) {
@@ -243,82 +394,280 @@ export const RiderRouteMap: React.FC<RiderRouteMapProps> = ({
       destination = [homeCoords.lat, homeCoords.lng];
     }
 
-    if (origin && destination) {
-      const fitPoints = points.length >= 2 ? points : [origin, destination];
-      map.fitBounds(L.latLngBounds(fitPoints), { padding: [44, 44], maxZoom: 16 });
+    const applyToBoth = () => {
+      if (mapRef.current) {
+        syncMapInstance(
+          mapRef.current,
+          {
+            route: routeRef,
+            casing: routeCasingRef,
+            rider: riderMarkerRef,
+            rest: restMarkerRef,
+            home: homeMarkerRef,
+          },
+          [44, 48]
+        );
+      }
+      if (fullMapRef.current) {
+        syncMapInstance(
+          fullMapRef.current,
+          {
+            route: fullRouteRef,
+            casing: fullRouteCasingRef,
+            rider: fullRiderMarkerRef,
+            rest: fullRestMarkerRef,
+            home: fullHomeMarkerRef,
+          },
+          [64, 120]
+        );
+      }
+    };
 
-      const key = `${origin[0].toFixed(4)},${origin[1].toFixed(4)}->${destination[0].toFixed(4)},${destination[1].toFixed(4)}`;
-      if (lastRouteKeyRef.current === key && routeRef.current) return;
-      lastRouteKeyRef.current = key;
+    if (!origin || !destination) {
+      applyToBoth();
+      return;
+    }
 
-      let cancelled = false;
-      fetch(
-        `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson`
+    const key = `${origin[0].toFixed(4)},${origin[1].toFixed(4)}->${destination[0].toFixed(4)},${destination[1].toFixed(4)}`;
+    if (lastRouteKeyRef.current === key && routeLatLngsRef.current) {
+      applyToBoth();
+      return;
+    }
+    lastRouteKeyRef.current = key;
+
+    // Immediately show straight-line distance while OSRM road route loads
+    const straightMeters = haversineMeters(origin, destination);
+    routeLatLngsRef.current = [origin, destination];
+    routeIsDashedRef.current = true;
+    setRouteMeta({
+      distance: formatDistance(straightMeters),
+      eta: straightMeters < 100 ? 'Arriving' : formatEta(straightMeters / 5.5),
+      direct: true,
+    });
+    applyToBoth();
+
+    let cancelled = false;
+    fetch(
+      `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson`
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            routes?: Array<{
+              distance?: number;
+              duration?: number;
+              geometry?: { coordinates?: [number, number][] };
+            }>;
+          } | null
+        ) => {
+          if (cancelled) return;
+          const first = data?.routes?.[0];
+          const coords = first?.geometry?.coordinates;
+          if (coords && coords.length >= 2) {
+            routeLatLngsRef.current = coords.map(([lng, lat]) => [lat, lng]);
+            routeIsDashedRef.current = false;
+            const dist = typeof first.distance === 'number' ? first.distance : straightMeters;
+            const dur = typeof first.duration === 'number' ? first.duration : straightMeters / 5.5;
+            setRouteMeta({
+              distance: formatDistance(dist),
+              eta: dist < 100 ? 'Arriving' : formatEta(dur),
+            });
+          } else {
+            routeLatLngsRef.current = [origin!, destination!];
+            routeIsDashedRef.current = true;
+          }
+          applyToBoth();
+        }
       )
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data: { routes?: Array<{ geometry?: { coordinates?: [number, number][] } }> } | null) => {
-          if (cancelled || !mapRef.current) return;
-          const coords = data?.routes?.[0]?.geometry?.coordinates;
-          const latlngs: [number, number][] = coords
-            ? coords.map(([lng, lat]) => [lat, lng])
-            : [origin!, destination!];
-          if (routeRef.current) {
-            routeRef.current.setLatLngs(latlngs);
-          } else {
-            routeRef.current = L.polyline(latlngs, {
-              color: '#D95326',
-              weight: 4,
-              opacity: 0.95,
-              lineCap: 'round',
-              lineJoin: 'round',
-              dashArray: coords ? undefined : '6, 8',
-            }).addTo(mapRef.current);
-          }
-        })
-        .catch(() => {
-          if (cancelled || !mapRef.current) return;
-          if (routeRef.current) {
-            routeRef.current.setLatLngs([origin!, destination!]);
-          } else {
-            routeRef.current = L.polyline([origin!, destination!], {
-              color: '#D95326',
-              weight: 3,
-              dashArray: '6, 8',
-            }).addTo(mapRef.current);
-          }
-        });
+      .catch(() => {
+        if (cancelled) return;
+        routeLatLngsRef.current = [origin!, destination!];
+        routeIsDashedRef.current = true;
+        applyToBoth();
+      });
 
-      return () => {
-        cancelled = true;
-      };
-    }
+    return () => {
+      cancelled = true;
+    };
+  }, [riderLat, riderLng, restCoords, homeCoords, restaurantName, status, isFullscreen]);
 
-    if (points.length === 1) {
-      map.setView(points[0], 15);
-    }
-  }, [riderLat, riderLng, restCoords, homeCoords, restaurantName, status]);
+  const isDelivering = status === 'OUT_FOR_DELIVERY' || status === 'PICKED_UP';
+  const hasRider = isValidCoord(riderLat, riderLng);
 
-  const navOrigin = restCoords
-    ? `${restCoords.lat},${restCoords.lng}`
-    : restaurantQuery || restaurantName;
+  const navOrigin =
+    isDelivering && hasRider
+      ? `${riderLat},${riderLng}`
+      : restCoords
+        ? `${restCoords.lat},${restCoords.lng}`
+        : restaurantQuery || restaurantName;
 
-  const navDestination = homeCoords
-    ? `${homeCoords.lat},${homeCoords.lng}`
-    : dropoffAddress;
+  const navDestination =
+    status === 'RIDER_ASSIGNED' && restCoords
+      ? `${restCoords.lat},${restCoords.lng}`
+      : homeCoords
+        ? `${homeCoords.lat},${homeCoords.lng}`
+        : dropoffAddress;
 
   const navUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(navOrigin)}&destination=${encodeURIComponent(navDestination)}&travelmode=driving`;
 
+  const recenterFullMap = () => {
+    if (!fullMapRef.current) return;
+    syncMapInstance(
+      fullMapRef.current,
+      {
+        route: fullRouteRef,
+        casing: fullRouteCasingRef,
+        rider: fullRiderMarkerRef,
+        rest: fullRestMarkerRef,
+        home: fullHomeMarkerRef,
+      },
+      [64, 120]
+    );
+  };
+
   return (
-    <div className="relative rounded-xl overflow-hidden border border-brand-light bg-surface">
-      <div ref={containerRef} className="w-full h-[210px] decuise-clean-map z-0" aria-label="Delivery route map" />
-      <a
-        href={navUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="absolute bottom-2.5 right-2.5 z-[400] px-3 py-1.5 rounded-full bg-brand-dark text-white font-label text-[11px] font-semibold shadow-md hover:brightness-110"
-      >
-        Navigate ↗
-      </a>
-    </div>
+    <>
+      <div className="relative rounded-xl overflow-hidden border border-brand-light bg-surface">
+        <div ref={containerRef} className="w-full h-[230px] decuise-clean-map z-0" aria-label="Delivery route map" />
+
+        {/* Live route distance / ETA pill */}
+        {routeMeta && (
+          <div className="absolute top-2.5 left-2.5 z-[400] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/95 backdrop-blur-sm border border-brand-light shadow-sm text-[11px] font-label font-bold text-brand-dark">
+            <span className="material-symbols-outlined text-[14px] text-brand-orange">route</span>
+            <span>{routeMeta.distance}</span>
+            {routeMeta.eta && <span className="text-muted-text">· {routeMeta.eta}</span>}
+          </div>
+        )}
+
+        {/* Full Screen Map button */}
+        <button
+          type="button"
+          onClick={() => setIsFullscreen(true)}
+          className="absolute bottom-2.5 left-2.5 z-[400] inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur-sm border border-brand-light text-brand-dark font-label text-[11px] font-semibold shadow-md hover:border-brand-orange"
+        >
+          <span className="material-symbols-outlined text-[15px]">open_in_full</span>
+          <span>Full Screen</span>
+        </button>
+
+        {/* External Google Maps Turn-by-Turn */}
+        <a
+          href={navUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="absolute bottom-2.5 right-2.5 z-[400] inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-brand-dark text-white font-label text-[11px] font-semibold shadow-md hover:brightness-110"
+        >
+          <span>Navigate ↗</span>
+        </a>
+      </div>
+
+      {/* Full Screen In-App Map Overlay */}
+      {isFullscreen && (
+        <div className="fixed inset-0 z-[1000] bg-surface flex flex-col">
+          {/* Top bar */}
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-surface/95 backdrop-blur-sm border-b border-brand-light shadow-sm z-[1010]">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                className="w-9 h-9 rounded-full bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-brand-dark shrink-0"
+                aria-label="Close full screen map"
+              >
+                <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-headline text-sm font-bold text-brand-dark truncate">
+                    {isDelivering ? 'Route to Customer' : 'Route to Pickup'}
+                  </span>
+                  {orderNumber && (
+                    <span className="font-mono text-[11px] text-muted-text shrink-0">{orderNumber}</span>
+                  )}
+                </div>
+                {routeMeta && (
+                  <div className="text-[11px] font-label text-brand-orange font-semibold">
+                    {routeMeta.distance} {routeMeta.eta ? `· ${routeMeta.eta}` : ''}
+                    {routeMeta.direct ? ' (direct)' : ' by road'}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsFullscreen(false)}
+              className="px-3 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark shrink-0 inline-flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[15px]">close_fullscreen</span>
+              <span>Exit</span>
+            </button>
+          </div>
+
+          {/* Interactive full-height map */}
+          <div className="relative flex-1 min-h-0">
+            <div
+              ref={fullContainerRef}
+              className="w-full h-full decuise-clean-map z-0"
+              aria-label="Full screen delivery route map"
+            />
+
+            {/* Floating Recenter Button */}
+            <button
+              type="button"
+              onClick={recenterFullMap}
+              className="absolute right-3 bottom-4 z-[400] w-10 h-10 rounded-full bg-white border border-brand-light shadow-md inline-flex items-center justify-center text-brand-dark hover:border-brand-orange"
+              title="Recenter route"
+              aria-label="Recenter route"
+            >
+              <span className="material-symbols-outlined text-[20px]">my_location</span>
+            </button>
+          </div>
+
+          {/* Bottom floating info & action bar */}
+          <div className="bg-surface border-t border-brand-light p-3.5 shadow-[0_-4px_16px_rgba(36,35,31,0.08)] flex flex-col gap-2.5 z-[1010]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-label font-bold uppercase tracking-wide text-muted-text">
+                  {isDelivering ? 'Customer Dropoff' : 'Pickup Restaurant'}
+                </div>
+                <div className="font-headline text-sm font-bold text-brand-dark truncate">
+                  {isDelivering ? customerName || 'Customer' : restaurantName}
+                </div>
+                <div className="text-xs text-muted-text line-clamp-2 mt-0.5">{dropoffAddress}</div>
+              </div>
+              {customerPhone && isDelivering && (
+                <a
+                  href={`tel:${customerPhone}`}
+                  className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 inline-flex items-center justify-center shrink-0"
+                  title="Call customer"
+                  aria-label="Call customer"
+                >
+                  <span className="material-symbols-outlined text-[20px]">call</span>
+                </a>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <a
+                href={navUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold text-center inline-flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <span className="material-symbols-outlined text-[16px]">navigation</span>
+                <span>Open Turn-by-Turn Navigation</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                className="px-4 py-2.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 };

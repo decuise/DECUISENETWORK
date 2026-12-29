@@ -461,39 +461,67 @@ pub async fn delete_my_account(req: Request, env: &Env) -> Result<Response> {
         Ok(u) => u,
         Err((s, c, m)) => return json_err(s, c, &m),
     };
-    if user.role != crate::domain::models::UserRole::Customer {
+    if user.role != crate::domain::models::UserRole::Customer
+        && user.role != crate::domain::models::UserRole::Rider
+    {
         return json_err(
             403,
-            "CUSTOMER_ONLY",
-            "Only customer accounts can be deleted from the customer app. Contact support for partner or rider accounts.",
+            "ROLE_NOT_ALLOWED",
+            "Only customer and rider accounts can be deleted from the app. Contact support for partner or admin accounts.",
         );
     }
 
     let db = get_d1(env)?;
 
-    // Block deletion while an active order is still in progress
-    let active_row = db
-        .prepare(
-            "SELECT COUNT(*) AS cnt FROM orders
-             WHERE customer_id = ?1
-               AND status IN ('PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY')",
-        )
-        .bind(&[user.id.clone().into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await
-        .ok()
-        .flatten();
-    if active_row
-        .as_ref()
-        .map(|r| crate::utils::val_i64(r.get("cnt")))
-        .unwrap_or(0)
-        > 0
-    {
-        return json_err(
-            409,
-            "ACTIVE_ORDERS_EXIST",
-            "You have an active order in progress. Please wait until it is delivered or cancelled before deleting your account.",
-        );
+    // Block deletion while an active order or delivery is still in progress
+    if user.role == crate::domain::models::UserRole::Customer {
+        let active_row = db
+            .prepare(
+                "SELECT COUNT(*) AS cnt FROM orders
+                 WHERE customer_id = ?1
+                   AND status IN ('PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY')",
+            )
+            .bind(&[user.id.clone().into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await
+            .ok()
+            .flatten();
+        if active_row
+            .as_ref()
+            .map(|r| crate::utils::val_i64(r.get("cnt")))
+            .unwrap_or(0)
+            > 0
+        {
+            return json_err(
+                409,
+                "ACTIVE_ORDERS_EXIST",
+                "You have an active order in progress. Please wait until it is delivered or cancelled before deleting your account.",
+            );
+        }
+    } else if let Some(rider_id) = user.rider_id.as_ref() {
+        let active_row = db
+            .prepare(
+                "SELECT COUNT(*) AS cnt FROM orders
+                 WHERE rider_id = ?1
+                   AND status IN ('RIDER_ASSIGNED', 'PICKED_UP', 'OUT_FOR_DELIVERY')",
+            )
+            .bind(&[rider_id.clone().into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await
+            .ok()
+            .flatten();
+        if active_row
+            .as_ref()
+            .map(|r| crate::utils::val_i64(r.get("cnt")))
+            .unwrap_or(0)
+            > 0
+        {
+            return json_err(
+                409,
+                "ACTIVE_DELIVERY_EXISTS",
+                "You have an active delivery in progress. Please complete it before deleting your account.",
+            );
+        }
     }
 
     // Delete personal & notification data first
@@ -512,6 +540,39 @@ pub async fn delete_my_account(req: Request, env: &Env) -> Result<Response> {
             .bind(&[user.id.clone().into()])?
             .run()
             .await;
+    }
+
+    // Clean up rider profile data if this is a Rider account
+    if user.role == crate::domain::models::UserRole::Rider {
+        if let Some(rider_id) = user.rider_id.as_ref() {
+            let _ = db
+                .prepare("DELETE FROM rider_vehicles WHERE rider_id = ?1")
+                .bind(&[rider_id.clone().into()])?
+                .run()
+                .await;
+            let del_rider = db
+                .prepare("DELETE FROM riders WHERE id = ?1")
+                .bind(&[rider_id.clone().into()])?
+                .run()
+                .await;
+            if del_rider.is_err() {
+                let now = now_utc();
+                let _ = db
+                    .prepare(
+                        "UPDATE riders
+                         SET availability = 'OFFLINE',
+                             status = 'SUSPENDED',
+                             login_code = NULL,
+                             login_code_hash = NULL,
+                             payout_account_summary = NULL,
+                             updated_at = ?1
+                         WHERE id = ?2",
+                    )
+                    .bind(&[now.into(), rider_id.clone().into()])?
+                    .run()
+                    .await;
+            }
+        }
     }
 
     // Hard-delete user row; if historical orders/payments reference users(id), anonymize & deactivate instead.

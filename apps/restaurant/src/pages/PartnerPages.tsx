@@ -2083,31 +2083,338 @@ export const PartnerSettingsPage: React.FC = () => {
 };
 
 export const PartnerFinancePage: React.FC = () => {
-  const [settlements, setSettlements] = useState<RestaurantSettlement[]>([]);
+  type PartnerSettlementRow = RestaurantSettlement & { order_id?: string | null };
+  const [settlements, setSettlements] = useState<PartnerSettlementRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'ALL' | 'PENDING' | 'SETTLED'>('ALL');
+  const [query, setQuery] = useState('');
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const r = await apiClient.get<PartnerSettlementRow[]>('/api/v1/partner/settlements');
+      setSettlements(r.data ?? []);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    apiClient.get<RestaurantSettlement[]>('/api/v1/partner/settlements').then((r) => setSettlements(r.data ?? []));
+    void load();
   }, []);
 
+  const isSettled = (status: string) =>
+    ['SETTLED', 'PAID', 'COMPLETED'].includes((status || '').toUpperCase());
+
+  const totalGross = settlements.reduce((sum, s) => sum + (s.gross_sales_minor || 0), 0);
+  const totalCommission = settlements.reduce((sum, s) => sum + (s.commission_minor || 0), 0);
+  const totalNet = settlements.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+
+  const pendingRows = settlements.filter((s) => !isSettled(s.status));
+  const settledRows = settlements.filter((s) => isSettled(s.status));
+  const pendingNet = pendingRows.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+  const settledNet = settledRows.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+
+  const netPct = totalGross > 0 ? Math.round((totalNet / totalGross) * 100) : 0;
+  const commPct = totalGross > 0 ? Math.max(0, 100 - netPct) : 0;
+
+  const q = query.trim().toLowerCase();
+  const filtered = settlements.filter((s) => {
+    if (tab === 'PENDING' && isSettled(s.status)) return false;
+    if (tab === 'SETTLED' && !isSettled(s.status)) return false;
+    if (!q) return true;
+    return (
+      (s.id || '').toLowerCase().includes(q) ||
+      (s.order_id || '').toLowerCase().includes(q) ||
+      (s.status || '').toLowerCase().includes(q)
+    );
+  });
+
+  const filteredGross = filtered.reduce((sum, s) => sum + (s.gross_sales_minor || 0), 0);
+  const filteredCommission = filtered.reduce((sum, s) => sum + (s.commission_minor || 0), 0);
+  const filteredNet = filtered.reduce((sum, s) => sum + (s.net_payout_minor || 0), 0);
+
+  const shortRef = (id?: string | null) =>
+    id && id.length > 10 ? `#${id.slice(-8).toUpperCase()}` : id || '—';
+
+  const statusPill = (status: string) => {
+    if (isSettled(status)) {
+      return { label: status.replace(/_/g, ' '), cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    }
+    return { label: status.replace(/_/g, ' ') || 'PENDING', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+  };
+
   return (
-    <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-      <h2 className="font-headline text-headline-sm text-brand-dark mb-4">Settlements &amp; Commission History</h2>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr><th className="p-3">ID</th><th className="p-3">Gross Sales</th><th className="p-3">Commission</th><th className="p-3">Net Payout</th><th className="p-3">Status</th></tr>
-          </thead>
-          <tbody>
-            {settlements.map((s) => (
-              <tr key={s.id} className="border-b border-brand-light">
-                <td className="p-3 font-mono text-mono-sm">{s.id}</td>
-                <td className="p-3 tabular-nums">{formatMoney(s.gross_sales_minor)}</td>
-                <td className="p-3 tabular-nums">{formatMoney(s.commission_minor)}</td>
-                <td className="p-3 font-bold tabular-nums">{formatMoney(s.net_payout_minor)}</td>
-                <td className="p-3">{s.status}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="flex flex-col gap-5">
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+            <span>Gross Sales</span>
+            <span className="material-symbols-outlined text-[18px] text-brand-orange">trending_up</span>
+          </div>
+          <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {loading ? '—' : formatMoney(totalGross)}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">{settlements.length} settlements</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+            <span>Commission</span>
+            <span className="material-symbols-outlined text-[18px] text-muted-text">percent</span>
+          </div>
+          <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {loading ? '—' : formatMoney(totalCommission)}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">{commPct}% effective rate</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+            <span>Net Payout</span>
+            <span className="material-symbols-outlined text-[18px] text-emerald-600">account_balance_wallet</span>
+          </div>
+          <div className="font-headline text-xl font-bold text-emerald-700 tabular-nums mt-1.5">
+            {loading ? '—' : formatMoney(totalNet)}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">{netPct}% of gross</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+            <span>Pending Payout</span>
+            <span className="material-symbols-outlined text-[18px] text-amber-600">schedule</span>
+          </div>
+          <div className="font-headline text-xl font-bold text-amber-700 tabular-nums mt-1.5">
+            {loading ? '—' : formatMoney(pendingNet)}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">{pendingRows.length} awaiting</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm col-span-2 lg:col-span-1">
+          <div className="text-[11px] font-label text-muted-text uppercase flex items-center justify-between">
+            <span>Settled Paid</span>
+            <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
+          </div>
+          <div className="font-headline text-xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {loading ? '—' : formatMoney(settledNet)}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">{settledRows.length} completed</div>
+        </div>
+      </div>
+
+      {/* Payout Ratio Breakdown Bar */}
+      <div className="bg-surface border border-brand-light rounded-2xl p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h3 className="font-headline text-sm font-bold text-brand-dark">Payout &amp; Commission Breakdown</h3>
+            <p className="text-[11px] text-muted-text">Your share of gross sales versus platform commission.</p>
+          </div>
+          <div className="flex items-center gap-4 text-xs font-label">
+            <span className="inline-flex items-center gap-1.5 text-brand-dark">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+              Net Payout ({netPct}%)
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-muted-text">
+              <span className="w-2.5 h-2.5 rounded-full bg-brand-orange" />
+              Commission ({commPct}%)
+            </span>
+          </div>
+        </div>
+        <div className="w-full h-3 rounded-full bg-surface-subtle overflow-hidden flex">
+          <div className="h-full bg-emerald-500 transition-all" style={{ width: `${netPct}%` }} />
+          <div className="h-full bg-brand-orange transition-all" style={{ width: `${commPct}%` }} />
+        </div>
+      </div>
+
+      {/* Settlements Ledger */}
+      <div className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">Settlements &amp; Commission History</h2>
+            <p className="text-xs text-muted-text mt-0.5">
+              Monitor every order settlement, commission deduction, and payout status.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search ref or order ID..."
+              className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark w-52 focus:outline-none focus:border-brand-orange"
+            />
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-3.5 py-1.5 rounded-full border border-brand-light text-xs font-label text-brand-dark hover:bg-surface-subtle"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Pills */}
+        <div className="flex flex-wrap gap-2 mb-4">
+          {([
+            { k: 'ALL', label: `All (${settlements.length})` },
+            { k: 'PENDING', label: `Pending (${pendingRows.length})` },
+            { k: 'SETTLED', label: `Settled (${settledRows.length})` },
+          ] as const).map((t) => (
+            <button
+              key={t.k}
+              type="button"
+              onClick={() => setTab(t.k)}
+              className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                tab === t.k
+                  ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                  : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {loading ? (
+          <div className="py-12 text-center text-sm text-muted-text">Loading settlements...</div>
+        ) : filtered.length === 0 ? (
+          <div className="py-12 text-center flex flex-col items-center gap-2">
+            <span className="w-12 h-12 rounded-full bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[24px]">account_balance_wallet</span>
+            </span>
+            <div className="font-headline text-sm font-bold text-brand-dark mt-1">No settlements found</div>
+            <p className="text-xs text-muted-text">
+              Completed orders and payouts matching this filter will appear here.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left font-body text-sm">
+                <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+                  <tr>
+                    <th className="py-3 px-3">Settlement Ref</th>
+                    <th className="py-3 px-3">Order Ref</th>
+                    <th className="py-3 px-3">Date</th>
+                    <th className="py-3 px-3 text-right">Gross Sales</th>
+                    <th className="py-3 px-3 text-right">Commission</th>
+                    <th className="py-3 px-3 text-right">Net Payout</th>
+                    <th className="py-3 px-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-brand-light/70">
+                  {filtered.map((s) => {
+                    const pill = statusPill(s.status);
+                    const rate =
+                      s.gross_sales_minor > 0
+                        ? Math.round((s.commission_minor / s.gross_sales_minor) * 100)
+                        : 0;
+                    const dt = s.created_at
+                      ? new Date(s.created_at).toLocaleString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })
+                      : '—';
+                    return (
+                      <tr key={s.id} className="hover:bg-surface-subtle/60 transition-colors">
+                        <td className="py-3 px-3 font-mono text-xs font-semibold text-brand-dark whitespace-nowrap">
+                          {shortRef(s.id)}
+                        </td>
+                        <td className="py-3 px-3 font-mono text-xs text-muted-text whitespace-nowrap">
+                          {shortRef(s.order_id)}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-muted-text whitespace-nowrap">{dt}</td>
+                        <td className="py-3 px-3 text-xs text-brand-dark tabular-nums text-right whitespace-nowrap">
+                          {formatMoney(s.gross_sales_minor)}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-muted-text tabular-nums text-right whitespace-nowrap">
+                          {formatMoney(s.commission_minor)} <span className="text-[10px]">({rate}%)</span>
+                        </td>
+                        <td className="py-3 px-3 text-xs font-bold text-emerald-700 tabular-nums text-right whitespace-nowrap">
+                          {formatMoney(s.net_payout_minor)}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${pill.cls}`}
+                          >
+                            {pill.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-surface-subtle border-t border-brand-light font-label text-xs text-brand-dark">
+                  <tr>
+                    <td colSpan={3} className="py-3 px-3 uppercase tracking-wide text-muted-text">
+                      Filtered Totals ({filtered.length})
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums font-bold">{formatMoney(filteredGross)}</td>
+                    <td className="py-3 px-3 text-right tabular-nums font-bold">{formatMoney(filteredCommission)}</td>
+                    <td className="py-3 px-3 text-right tabular-nums font-bold text-emerald-700">
+                      {formatMoney(filteredNet)}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {/* Mobile Stacked Cards */}
+            <div className="md:hidden flex flex-col gap-3">
+              {filtered.map((s) => {
+                const pill = statusPill(s.status);
+                const rate =
+                  s.gross_sales_minor > 0 ? Math.round((s.commission_minor / s.gross_sales_minor) * 100) : 0;
+                const dt = s.created_at
+                  ? new Date(s.created_at).toLocaleString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  : '';
+                return (
+                  <div key={s.id} className="rounded-xl border border-brand-light bg-surface-subtle p-4 flex flex-col gap-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-xs font-bold text-brand-dark">{shortRef(s.id)}</div>
+                        <div className="text-[11px] text-muted-text mt-0.5">
+                          Order {shortRef(s.order_id)}
+                          {dt ? ` · ${dt}` : ''}
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-semibold uppercase ${pill.cls}`}
+                      >
+                        {pill.label}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-brand-light text-xs">
+                      <div>
+                        <span className="text-[10px] text-muted-text block">Gross</span>
+                        <strong className="tabular-nums text-brand-dark">{formatMoney(s.gross_sales_minor)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-muted-text block">Fee ({rate}%)</span>
+                        <strong className="tabular-nums text-muted-text">{formatMoney(s.commission_minor)}</strong>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] text-muted-text block">Net Payout</span>
+                        <strong className="tabular-nums text-emerald-700">{formatMoney(s.net_payout_minor)}</strong>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

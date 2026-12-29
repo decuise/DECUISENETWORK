@@ -318,7 +318,43 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
         .results::<HashMap<String, serde_json::Value>>()?;
 
     let earnings = db
-        .prepare("SELECT * FROM rider_earnings WHERE rider_id = ?1 ORDER BY created_at DESC LIMIT 30")
+        .prepare(
+            "SELECT re.*,
+                    o.order_number,
+                    o.delivery_address_snapshot,
+                    o.total_minor as order_total_minor,
+                    o.payment_method,
+                    o.delivered_at,
+                    o.created_at as order_created_at,
+                    r.name as restaurant_name,
+                    r.address_line1 as restaurant_address,
+                    r.latitude as restaurant_latitude,
+                    r.longitude as restaurant_longitude,
+                    (SELECT ua.latitude FROM user_addresses ua
+                     WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
+                     ORDER BY CASE WHEN COALESCE(TRIM(ua.line1), '') != '' AND INSTR(LOWER(o.delivery_address_snapshot), LOWER(TRIM(ua.line1))) > 0 THEN 0 ELSE 1 END,
+                              ua.is_default DESC, ua.updated_at DESC
+                     LIMIT 1) as delivery_latitude,
+                    (SELECT ua.longitude FROM user_addresses ua
+                     WHERE ua.user_id = o.customer_id AND (ua.latitude != 0 OR ua.longitude != 0)
+                     ORDER BY CASE WHEN COALESCE(TRIM(ua.line1), '') != '' AND INSTR(LOWER(o.delivery_address_snapshot), LOWER(TRIM(ua.line1))) > 0 THEN 0 ELSE 1 END,
+                              ua.is_default DESC, ua.updated_at DESC
+                     LIMIT 1) as delivery_longitude,
+                    (SELECT dt.latitude FROM delivery_tracking dt
+                     WHERE dt.order_id = re.order_id AND dt.rider_id = re.rider_id AND (dt.latitude != 0 OR dt.longitude != 0)
+                     ORDER BY dt.recorded_at ASC
+                     LIMIT 1) as accept_latitude,
+                    (SELECT dt.longitude FROM delivery_tracking dt
+                     WHERE dt.order_id = re.order_id AND dt.rider_id = re.rider_id AND (dt.latitude != 0 OR dt.longitude != 0)
+                     ORDER BY dt.recorded_at ASC
+                     LIMIT 1) as accept_longitude
+             FROM rider_earnings re
+             LEFT JOIN orders o ON re.order_id = o.id
+             LEFT JOIN restaurants r ON o.restaurant_id = r.id
+             WHERE re.rider_id = ?1
+             ORDER BY re.created_at DESC
+             LIMIT 30",
+        )
         .bind(&[rider_id.clone().into()])?
         .all()
         .await?

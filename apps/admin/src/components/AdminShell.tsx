@@ -27,7 +27,8 @@ const ADMIN_NAV_GROUPS = [
     group: 'Finance',
     items: [
       { label: 'Pricing & Commission', path: '/pricing-commission', icon: 'percent' },
-      { label: 'Finance & Config', path: '/finance', icon: 'payments' },
+      { label: 'Finance', path: '/finance', icon: 'payments' },
+      { label: 'Config', path: '/config', icon: 'tune' },
       { label: 'Refunds & Reports', path: '/refunds', icon: 'currency_exchange' },
     ],
   },
