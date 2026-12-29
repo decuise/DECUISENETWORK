@@ -212,7 +212,7 @@ pub async fn initiate_payment(mut req: Request, env: &Env) -> Result<Response> {
             "upi_id": if settings.upi_enabled { Some(settings.upi_id) } else { None },
             "upi_payee_name": if settings.upi_enabled { Some(settings.upi_payee_name) } else { None },
             "upi_intent_url": upi_intent_url,
-            "client_secret": format!("sandbox_secret_{payment_id}")
+            "client_secret": if mode == "sandbox" { Some(format!("sandbox_secret_{payment_id}")) } else { None }
         }),
         201,
     )

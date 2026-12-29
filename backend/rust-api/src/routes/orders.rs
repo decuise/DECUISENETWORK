@@ -699,8 +699,22 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
             user.restaurant_id.as_deref() == Some(val_str(order_row.get("restaurant_id")).as_str())
         }
         UserRole::Rider => {
-            user.rider_id.as_deref() == order_row.get("rider_id").and_then(|v| v.as_str())
-                || val_str(order_row.get("status")) == "READY_FOR_PICKUP"
+            if user.rider_id.as_deref() == order_row.get("rider_id").and_then(|v| v.as_str()) {
+                true
+            } else if let Some(rid) = user.rider_id.as_deref() {
+                let offered = db
+                    .prepare(
+                        "SELECT id FROM rider_assignments
+                         WHERE order_id = ?1 AND rider_id = ?2 AND status = 'OFFERED' AND expires_at > ?3
+                         LIMIT 1",
+                    )
+                    .bind(&[order_id.into(), rid.into(), now_utc().into()])?
+                    .first::<HashMap<String, serde_json::Value>>(None)
+                    .await?;
+                offered.is_some()
+            } else {
+                false
+            }
         }
         r if r.is_admin() => true,
         _ => false,
@@ -799,7 +813,7 @@ pub async fn cancel_order(mut req: Request, env: &Env, order_id: &str) -> Result
     let db = get_d1(env)?;
 
     let order = db
-        .prepare("SELECT id, customer_id, restaurant_id, status FROM orders WHERE id = ?1 LIMIT 1")
+        .prepare("SELECT id, order_number, customer_id, restaurant_id, status FROM orders WHERE id = ?1 LIMIT 1")
         .bind(&[order_id.into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -849,6 +863,12 @@ pub async fn cancel_order(mut req: Request, env: &Env, order_id: &str) -> Result
         .await;
     let _ = db
         .prepare("UPDATE payments SET status = 'CANCELLED', updated_at = ?1 WHERE order_id = ?2 AND status = 'PENDING'")
+        .bind(&[now.clone().into(), order_id.into()])?
+        .run()
+        .await;
+    // Immediately cancel any active rider offers tied to this cancelled order
+    let _ = db
+        .prepare("UPDATE rider_assignments SET status = 'CANCELLED', responded_at = ?1 WHERE order_id = ?2 AND status = 'OFFERED'")
         .bind(&[now.clone().into(), order_id.into()])?
         .run()
         .await;

@@ -820,23 +820,71 @@ pub struct PartnerLoginCodeReq {
     pub login_code: String,
 }
 
-pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Response> {
+const PARTNER_HASH_ROUNDS: usize = 10_000;
+
+fn hash_partner_secret_salted(secret: &str) -> String {
     use sha2::{Digest, Sha256};
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    let trimmed = secret.trim();
+    let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
+    for _ in 1..PARTNER_HASH_ROUNDS {
+        let mut h = Sha256::new();
+        h.update(&digest);
+        h.update(salt.as_bytes());
+        digest = h.finalize();
+    }
+    format!("v2:{salt}:{}", hex::encode(digest))
+}
+
+fn verify_partner_secret(secret: &str, stored_hash: &str) -> (bool, bool) {
+    use sha2::{Digest, Sha256};
+    let ct_eq = |a: &str, b: &str| {
+        let ab = a.as_bytes();
+        let bb = b.as_bytes();
+        if ab.len() != bb.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (x, y) in ab.iter().zip(bb.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    };
+    let trimmed = secret.trim();
+    if let Some(rest) = stored_hash.strip_prefix("v2:") {
+        let Some((salt, expected_hex)) = rest.split_once(':') else {
+            return (false, false);
+        };
+        let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
+        for _ in 1..PARTNER_HASH_ROUNDS {
+            let mut h = Sha256::new();
+            h.update(&digest);
+            h.update(salt.as_bytes());
+            digest = h.finalize();
+        }
+        return (ct_eq(&hex::encode(digest), expected_hex), false);
+    }
+    let legacy = hex::encode(Sha256::digest(trimmed.as_bytes()));
+    (ct_eq(&legacy, stored_hash), true)
+}
+
+pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Response> {
     let body: PartnerLoginCodeReq = match req.json().await {
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Email and login code are required"),
     };
     let email = body.email.trim().to_lowercase();
-    let mut hasher = Sha256::new();
-    hasher.update(body.login_code.trim().as_bytes());
-    let code_hash = hex::encode(hasher.finalize());
+    let code_raw = body.login_code.trim();
+    if code_raw.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "Login code is required");
+    }
 
     let db = get_d1(env)?;
     let row = db
         .prepare(
             "SELECT u.id as user_id, u.email, u.full_name, u.role, u.status as user_status,
                     r.id as restaurant_id, r.name as restaurant_name, r.status as rest_status, r.agreement_status,
-                    ru.is_active, ru.login_code_hash
+                    ru.id as ru_id, ru.is_active, ru.login_code_hash
              FROM users u
              JOIN restaurant_users ru ON ru.user_id = u.id
              JOIN restaurants r ON r.id = ru.restaurant_id
@@ -850,7 +898,9 @@ pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Resp
         return json_err(401, "INVALID_CREDENTIALS", "Invalid restaurant email or login code");
     };
 
-    if val_str(r.get("login_code_hash")) != code_hash {
+    let stored_hash = val_str(r.get("login_code_hash"));
+    let (valid, needs_upgrade) = verify_partner_secret(code_raw, &stored_hash);
+    if !valid {
         return json_err(401, "INVALID_CREDENTIALS", "Invalid restaurant email or login code");
     }
     if val_str(r.get("agreement_status")) != "APPROVED" || val_str(r.get("rest_status")) != "ACTIVE" || !val_bool(r.get("is_active")) {
@@ -858,7 +908,21 @@ pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Resp
     }
 
     let user_id = val_str(r.get("user_id"));
-    let token = match crate::auth::issue_partner_session_token(&user_id, &code_hash, env) {
+    let session_hash = if needs_upgrade {
+        let upgraded = hash_partner_secret_salted(code_raw);
+        let ru_id = val_str(r.get("ru_id"));
+        if !ru_id.is_empty() {
+            let _ = db
+                .prepare("UPDATE restaurant_users SET login_code_hash = ?1 WHERE id = ?2")
+                .bind(&[upgraded.clone().into(), ru_id.into()])?
+                .run()
+                .await;
+        }
+        upgraded
+    } else {
+        stored_hash
+    };
+    let token = match crate::auth::issue_partner_session_token(&user_id, &session_hash, env) {
         Ok(t) => t,
         Err((s, c, m)) => return json_err(s, c, &m),
     };
