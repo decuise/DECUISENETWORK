@@ -36,24 +36,91 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 _ => "decuise-customer",
             };
 
-            let headers = Headers::new();
-            let _ = headers.set("User-Agent", "decuise-api");
-            let _ = headers.set("Accept", "application/vnd.github+json");
-            let mut init = RequestInit::new();
-            init.with_method(Method::Get).with_headers(headers);
-            let gh_url = "https://api.github.com/repos/decuise/DECUISENETWORK/releases/latest";
-            let Ok(gh_req) = Request::new_with_init(gh_url, &init) else {
-                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
-            };
-            let Ok(mut gh_resp) = Fetch::Request(gh_req).send().await else {
-                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
-            };
-            if gh_resp.status_code() != 200 {
-                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
+            const GH_CACHE_URL: &str = "https://decuise-internal.cache/gh-latest-release";
+            let cache = Cache::default();
+            let mut release_opt: Option<serde_json::Value> = None;
+
+            if let Ok(Some(mut cached_resp)) = cache.get(GH_CACHE_URL, false).await {
+                if let Ok(parsed) = cached_resp.json::<serde_json::Value>().await {
+                    release_opt = Some(parsed);
+                }
             }
-            let Ok(release) = gh_resp.json::<serde_json::Value>().await else {
+
+            if release_opt.is_none() {
+                let headers = Headers::new();
+                let _ = headers.set("User-Agent", "decuise-api");
+                let _ = headers.set("Accept", "application/vnd.github+json");
+                let mut init = RequestInit::new();
+                init.with_method(Method::Get).with_headers(headers);
+                let gh_url = "https://api.github.com/repos/decuise/DECUISENETWORK/releases/latest";
+                if let Ok(gh_req) = Request::new_with_init(gh_url, &init) {
+                    if let Ok(mut gh_resp) = Fetch::Request(gh_req).send().await {
+                        if gh_resp.status_code() == 200 {
+                            if let Ok(parsed) = gh_resp.json::<serde_json::Value>().await {
+                                release_opt = Some(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback when GitHub REST API rate-limits shared Cloudflare egress IPs:
+            // read the redirect Location from github.com/.../releases/latest (no API limit).
+            if release_opt.is_none() {
+                let headers = Headers::new();
+                let _ = headers.set("User-Agent", "decuise-api");
+                let mut init = RequestInit::new();
+                init.with_method(Method::Get)
+                    .with_headers(headers)
+                    .with_redirect(RequestRedirect::Manual);
+                if let Ok(redir_req) = Request::new_with_init(
+                    "https://github.com/decuise/DECUISENETWORK/releases/latest",
+                    &init,
+                ) {
+                    if let Ok(redir_resp) = Fetch::Request(redir_req).send().await {
+                        if let Ok(Some(loc)) = redir_resp.headers().get("Location") {
+                            if let Some(tag_raw) = loc.rsplit("/tag/").next() {
+                                let tag_clean = tag_raw.trim().trim_end_matches('/');
+                                if !tag_clean.is_empty() && tag_clean != loc {
+                                    let clean_ver = tag_clean.trim_start_matches('v');
+                                    release_opt = Some(serde_json::json!({
+                                        "tag_name": tag_clean,
+                                        "body": "A new update is available.",
+                                        "published_at": now_utc(),
+                                        "assets": [
+                                            {
+                                                "name": format!("decuise-customer-v{clean_ver}.apk"),
+                                                "browser_download_url": format!("https://github.com/decuise/DECUISENETWORK/releases/download/{tag_clean}/decuise-customer-v{clean_ver}.apk")
+                                            },
+                                            {
+                                                "name": format!("decuise-partner-v{clean_ver}.apk"),
+                                                "browser_download_url": format!("https://github.com/decuise/DECUISENETWORK/releases/download/{tag_clean}/decuise-partner-v{clean_ver}.apk")
+                                            },
+                                            {
+                                                "name": format!("decuise-rider-v{clean_ver}.apk"),
+                                                "browser_download_url": format!("https://github.com/decuise/DECUISENETWORK/releases/download/{tag_clean}/decuise-rider-v{clean_ver}.apk")
+                                            }
+                                        ]
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let Some(release) = release_opt else {
                 return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
             };
+
+            if let Ok(body_str) = serde_json::to_string(&release) {
+                let ch = Headers::new();
+                let _ = ch.set("Content-Type", "application/json");
+                let _ = ch.set("Cache-Control", "public, max-age=300");
+                if let Ok(cache_resp) = Response::ok(body_str).map(|r| r.with_headers(ch)) {
+                    let _ = cache.put(GH_CACHE_URL, cache_resp).await;
+                }
+            }
             let tag = release
                 .get("tag_name")
                 .and_then(|v| v.as_str())
