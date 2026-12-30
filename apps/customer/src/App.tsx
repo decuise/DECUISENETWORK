@@ -6,6 +6,7 @@ import { LocationProvider } from './context/LocationContext';
 import { CartProvider } from './context/CartContext';
 import { CustomerShell } from './components/CustomerShell';
 import { PushNotificationBridge } from './components/PushNotificationBridge';
+import { AppUpdateChecker } from './components/AppUpdateChecker';
 import { DecuiseWritingAnimation } from './components/DecuiseWritingAnimation';
 import { ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage, VerifyEmailPage } from './pages/AuthPages';
 import {
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
       )}
       <AuthProvider>
         <PushNotificationBridge />
+        <AppUpdateChecker />
         <LocationProvider>
           <CartProvider>
           <Routes>

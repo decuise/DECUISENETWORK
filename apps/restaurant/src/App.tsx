@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PartnerShell } from './components/PartnerShell';
 import { PushNotificationBridge } from './components/PushNotificationBridge';
+import { AppUpdateChecker } from './components/AppUpdateChecker';
 import {
   PartnerCommissionPage,
   PartnerDashboardPage,
@@ -33,6 +34,7 @@ export const App: React.FC = () => (
   <BrowserRouter>
     <AuthProvider>
       <PushNotificationBridge />
+      <AppUpdateChecker />
       <Routes>
         <Route path="/login" element={<PartnerLoginPage />} />
         <Route path="/register" element={<PartnerRegisterPage />} />

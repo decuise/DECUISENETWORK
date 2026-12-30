@@ -1,0 +1,102 @@
+name: Android APK Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.1)'
+        required: true
+        default: '1.0.1'
+      notes:
+        description: 'Release notes (add [force-update] to require update)'
+        required: false
+        default: 'Bug fixes and performance improvements.'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          CLEAN="${RAW#v}"
+          echo "version=$CLEAN" >> "$GITHUB_OUTPUT"
+          echo "tag=v$CLEAN" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages and web apps
+        env:
+          VITE_APP_VERSION: ${{ steps.ver.outputs.version }}
+          VITE_API_BASE_URL: https://api.decuise.in
+          VITE_WS_BASE_URL: wss://api.decuise.in
+        run: |
+          npm run build:packages
+          npm run build:customer
+          npm run build:restaurant
+          npm run build:rider
+
+      - name: Sync Capacitor Android projects
+        run: |
+          npx --workspace=@decuise/customer cap sync android
+          npx --workspace=@decuise/restaurant cap sync android
+          npx --workspace=@decuise/rider cap sync android
+
+      - name: Build Customer APK
+        run: |
+          cd apps/customer/android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-customer-v${{ steps.ver.outputs.version }}.apk"
+
+      - name: Build Partner APK
+        run: |
+          cd apps/restaurant/android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-partner-v${{ steps.ver.outputs.version }}.apk"
+
+      - name: Build Rider APK
+        run: |
+          cd apps/rider/android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-rider-v${{ steps.ver.outputs.version }}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: DECuise ${{ steps.ver.outputs.tag }}
+          body: ${{ github.event.inputs.notes || 'New DECuise Android release.' }}
+          files: |
+            decuise-customer-v${{ steps.ver.outputs.version }}.apk
+            decuise-partner-v${{ steps.ver.outputs.version }}.apk
+            decuise-rider-v${{ steps.ver.outputs.version }}.apk

@@ -23,6 +23,84 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/health", |_req, _ctx| async move {
             json_ok(serde_json::json!({ "status": "ok", "service": "decuise-api", "timestamp": now_utc() }), 200)
         })
+        .get_async("/api/v1/app-version", |req, _ctx| async move {
+            let url = req.url()?;
+            let app = url
+                .query_pairs()
+                .find(|(k, _)| k == "app")
+                .map(|(_, v)| v.to_lowercase())
+                .unwrap_or_else(|| "customer".to_string());
+            let expected_prefix = match app.as_str() {
+                "partner" | "restaurant" => "decuise-partner",
+                "rider" => "decuise-rider",
+                _ => "decuise-customer",
+            };
+
+            let headers = Headers::new();
+            let _ = headers.set("User-Agent", "decuise-api");
+            let _ = headers.set("Accept", "application/vnd.github+json");
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get).with_headers(headers);
+            let gh_url = "https://api.github.com/repos/decuise/DECUISENETWORK/releases/latest";
+            let Ok(gh_req) = Request::new_with_init(gh_url, &init) else {
+                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
+            };
+            let Ok(mut gh_resp) = Fetch::Request(gh_req).send().await else {
+                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
+            };
+            if gh_resp.status_code() != 200 {
+                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
+            }
+            let Ok(release) = gh_resp.json::<serde_json::Value>().await else {
+                return json_ok(serde_json::json!({ "available": false, "app": app }), 200);
+            };
+            let tag = release
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim_start_matches('v')
+                .to_string();
+            let notes = release
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let published_at = release
+                .get("published_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let apk_url = release
+                .get("assets")
+                .and_then(|a| a.as_array())
+                .and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        if name.starts_with(expected_prefix) && name.ends_with(".apk") {
+                            item.get("browser_download_url")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let force_update = notes.to_lowercase().contains("[force-update]");
+            let mut resp = json_ok(
+                serde_json::json!({
+                    "available": !tag.is_empty() && apk_url.is_some(),
+                    "app": app,
+                    "latest_version": tag,
+                    "apk_url": apk_url,
+                    "release_notes": notes,
+                    "force_update": force_update,
+                    "published_at": published_at
+                }),
+                200,
+            )?;
+            let _ = resp.headers_mut().set("Cache-Control", "public, max-age=300");
+            Ok(resp)
+        })
         // Auth & Profile
         .get_async("/api/v1/auth/me", |req, ctx| async move { routes::auth::get_me(req, &ctx.env).await })
         .post_async("/api/v1/auth/register-customer", |req, ctx| async move { routes::auth::register_customer(req, &ctx.env).await })

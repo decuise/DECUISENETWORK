@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PushNotificationBridge } from './components/PushNotificationBridge';
+import { AppUpdateChecker } from './components/AppUpdateChecker';
 import {
   RiderDashboardPage,
   RiderEarningsPage,
@@ -26,6 +27,7 @@ export const App: React.FC = () => (
   <BrowserRouter>
     <AuthProvider>
       <PushNotificationBridge />
+      <AppUpdateChecker />
       <Routes>
         <Route path="/login" element={<RiderLoginPage />} />
         <Route path="/" element={<ProtectedRider><RiderDashboardPage /></ProtectedRider>} />
