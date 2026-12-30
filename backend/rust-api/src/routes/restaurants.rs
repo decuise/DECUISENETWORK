@@ -1167,7 +1167,7 @@ pub struct VerifyAgreementReq {
     pub restaurant_id: String,
     pub token: String,
     pub email: String,
-    pub password: String,
+    pub password: Option<String>,
 }
 
 /// Public partner agreement step 1: verifies email, password, and signed link token
