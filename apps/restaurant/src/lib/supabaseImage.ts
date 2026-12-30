@@ -80,7 +80,6 @@ export async function uploadFoodImageToSupabase(
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'image/jpeg',
-        'x-upsert': 'true',
       },
       body: blob,
     }
