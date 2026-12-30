@@ -17,17 +17,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   const loadPartner = async () => {
+    setPartnerToken(null);
     try {
+      const token = firebaseService.isConfigured ? await firebaseService.getIdToken() : null;
+      if (!token) {
+        setUser(null);
+        return;
+      }
       const res = await apiClient.get<User>('/api/v1/auth/me');
       const u = res.data;
       if (u && (u.role === 'RESTAURANT_OWNER' || u.role === 'RESTAURANT_STAFF')) {
         setUser(u);
       } else {
-        setPartnerToken(null);
+        await firebaseService.logout().catch(() => {});
         setUser(null);
       }
     } catch {
-      setPartnerToken(null);
       setUser(null);
     }
   };
@@ -36,33 +41,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void loadPartner().finally(() => setLoading(false));
   }, []);
 
-  const login = async (email: string, loginCode: string) => {
-    const res = await apiClient.post<{
-      token: string;
-      user_id: string;
-      email: string;
-      full_name: string;
-      role: User['role'];
-      restaurant_id: string;
-      status: User['status'];
-    }>('/api/v1/auth/partner-login-code', {
-      email: email.trim().toLowerCase(),
-      login_code: loginCode.trim(),
-    });
-    if (res.data) {
-      setPartnerToken(res.data.token);
-      setUser({
-        id: res.data.user_id,
-        firebase_uid: '',
-        email: res.data.email,
-        full_name: res.data.full_name,
-        role: res.data.role,
-        status: res.data.status,
-        email_verified: true,
-        restaurant_id: res.data.restaurant_id,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
+  const login = async (email: string, password: string) => {
+    setPartnerToken(null);
+    await firebaseService.login(email.trim().toLowerCase(), password.trim());
+    try {
+      const res = await apiClient.get<User>('/api/v1/auth/me');
+      const u = res.data;
+      if (!u || (u.role !== 'RESTAURANT_OWNER' && u.role !== 'RESTAURANT_STAFF')) {
+        await firebaseService.logout().catch(() => {});
+        throw new Error('This account is not a DECuise Restaurant Partner account.');
+      }
+      setUser(u);
+    } catch (err) {
+      await firebaseService.logout().catch(() => {});
+      throw err;
     }
   };
 

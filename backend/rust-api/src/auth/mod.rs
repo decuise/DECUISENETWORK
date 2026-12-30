@@ -46,21 +46,6 @@ fn extract_bearer_or_cookie(req: &Request) -> Option<String> {
             return Some(t.to_string());
         }
     }
-    if let Ok(Some(cookie_header)) = req.headers().get("Cookie") {
-        for part in cookie_header.split(';') {
-            let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix("decuise_partner_session=") {
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
-            if let Some(val) = trimmed.strip_prefix("decuise_rider_session=") {
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
-        }
-    }
     None
 }
 
@@ -70,13 +55,8 @@ pub async fn authenticate_request(req: &Request, env: &Env) -> std::result::Resu
     let token = extract_bearer_or_cookie(req)
         .ok_or((401, "UNAUTHORIZED", "Missing authentication token".to_string()))?;
 
-    let (firebase_uid, _token_email, _token_verified) = if token.starts_with("partner:") {
-        verify_partner_session_token(&token, env).await?
-    } else if token.starts_with("rider:") {
-        verify_rider_session_token(&token, env).await?
-    } else {
-        verify_firebase_or_dev_token(&token, env).await?
-    };
+    let (firebase_uid, _token_email, _token_verified) =
+        verify_firebase_or_dev_token(&token, env).await?;
 
     let db = get_d1(env).map_err(|e| (500, "DB_ERROR", e.to_string()))?;
     let stmt = db
@@ -198,130 +178,6 @@ fn hmac_verify_hex(secret: &str, payload: &str, sig_hex: &str) -> bool {
     };
     mac.update(payload.as_bytes());
     mac.verify_slice(&sig_bytes).is_ok()
-}
-
-pub fn issue_partner_session_token(user_id: &str, login_code_hash: &str, env: &Env) -> std::result::Result<String, (u16, &'static str, String)> {
-    let secret = require_session_secret("PARTNER_SESSION_SECRET", env)?;
-    let exp = (js_sys::Date::now() / 1000.0) as i64 + 7 * 24 * 3600;
-    let payload = format!("partner:{user_id}:{login_code_hash}:{exp}");
-    let sig = hmac_sign_hex(&secret, &payload)?;
-    Ok(format!("partner:{user_id}:{exp}:{sig}"))
-}
-
-async fn verify_partner_session_token(
-    token: &str,
-    env: &Env,
-) -> std::result::Result<(String, Option<String>, bool), (u16, &'static str, String)> {
-    let parts: Vec<&str> = token.split(':').collect();
-    if parts.len() != 4 || parts[0] != "partner" {
-        return Err((401, "INVALID_TOKEN", "Malformed partner session token".to_string()));
-    }
-    let user_id = parts[1];
-    let exp: i64 = parts[2]
-        .parse()
-        .map_err(|_| (401, "INVALID_TOKEN", "Invalid partner token expiry".to_string()))?;
-    let sig = parts[3];
-
-    let now = (js_sys::Date::now() / 1000.0) as i64;
-    if exp < now {
-        return Err((401, "TOKEN_EXPIRED", "Partner session expired. Please sign in again.".to_string()));
-    }
-
-    let db = get_d1(env).map_err(|e| (500, "DB_ERROR", e.to_string()))?;
-    let row = db
-        .prepare(
-            "SELECT u.firebase_uid, u.email, ru.login_code_hash, ru.is_active, r.status AS rest_status, r.agreement_status
-             FROM users u
-             JOIN restaurant_users ru ON ru.user_id = u.id
-             JOIN restaurants r ON r.id = ru.restaurant_id
-             WHERE u.id = ?1 LIMIT 1",
-        )
-        .bind(&[user_id.into()])
-        .map_err(|e| (500, "DB_ERROR", e.to_string()))?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await
-        .map_err(|e| (500, "DB_ERROR", e.to_string()))?
-        .ok_or((401, "INVALID_TOKEN", "Partner account not found".to_string()))?;
-
-    if val_i64(row.get("is_active")) != 1
-        || val_str(row.get("rest_status")) != "ACTIVE"
-        || val_str(row.get("agreement_status")) != "APPROVED"
-    {
-        return Err((403, "ACCOUNT_INACTIVE", "Restaurant partner account is suspended or not approved".to_string()));
-    }
-
-    let login_code_hash = val_str(row.get("login_code_hash"));
-    let secret = require_session_secret("PARTNER_SESSION_SECRET", env)?;
-    let payload = format!("partner:{user_id}:{login_code_hash}:{exp}");
-    if !hmac_verify_hex(&secret, &payload, sig) {
-        return Err((401, "INVALID_TOKEN", "Partner session revoked or invalid".to_string()));
-    }
-
-    Ok((
-        val_str(row.get("firebase_uid")),
-        val_opt_str(row.get("email")),
-        true,
-    ))
-}
-
-pub fn issue_rider_session_token(user_id: &str, login_code_hash: &str, env: &Env) -> std::result::Result<String, (u16, &'static str, String)> {
-    let secret = require_session_secret("RIDER_SESSION_SECRET", env)?;
-    let exp = (js_sys::Date::now() / 1000.0) as i64 + 7 * 24 * 3600;
-    let payload = format!("rider:{user_id}:{login_code_hash}:{exp}");
-    let sig = hmac_sign_hex(&secret, &payload)?;
-    Ok(format!("rider:{user_id}:{exp}:{sig}"))
-}
-
-async fn verify_rider_session_token(
-    token: &str,
-    env: &Env,
-) -> std::result::Result<(String, Option<String>, bool), (u16, &'static str, String)> {
-    let parts: Vec<&str> = token.split(':').collect();
-    if parts.len() != 4 || parts[0] != "rider" {
-        return Err((401, "INVALID_TOKEN", "Malformed rider session token".to_string()));
-    }
-    let user_id = parts[1];
-    let exp: i64 = parts[2]
-        .parse()
-        .map_err(|_| (401, "INVALID_TOKEN", "Invalid rider token expiry".to_string()))?;
-    let sig = parts[3];
-
-    let now = (js_sys::Date::now() / 1000.0) as i64;
-    if exp < now {
-        return Err((401, "TOKEN_EXPIRED", "Rider session expired. Please sign in again.".to_string()));
-    }
-
-    let db = get_d1(env).map_err(|e| (500, "DB_ERROR", e.to_string()))?;
-    let row = db
-        .prepare(
-            "SELECT u.firebase_uid, u.email, r.login_code_hash, r.status, r.approval_status
-             FROM users u
-             JOIN riders r ON r.user_id = u.id
-             WHERE u.id = ?1 LIMIT 1",
-        )
-        .bind(&[user_id.into()])
-        .map_err(|e| (500, "DB_ERROR", e.to_string()))?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await
-        .map_err(|e| (500, "DB_ERROR", e.to_string()))?
-        .ok_or((401, "INVALID_TOKEN", "Rider account not found".to_string()))?;
-
-    if val_str(row.get("approval_status")) != "APPROVED" || val_str(row.get("status")) != "ACTIVE" {
-        return Err((403, "ACCOUNT_INACTIVE", "Rider account is pending approval or suspended".to_string()));
-    }
-
-    let login_code_hash = val_str(row.get("login_code_hash"));
-    let secret = require_session_secret("RIDER_SESSION_SECRET", env)?;
-    let payload = format!("rider:{user_id}:{login_code_hash}:{exp}");
-    if !hmac_verify_hex(&secret, &payload, sig) {
-        return Err((401, "INVALID_TOKEN", "Rider session revoked or invalid".to_string()));
-    }
-
-    Ok((
-        val_str(row.get("firebase_uid")),
-        val_opt_str(row.get("email")),
-        true,
-    ))
 }
 
 pub fn issue_ws_ticket(user_id: &str, channel: &str, env: &Env) -> std::result::Result<String, (u16, &'static str, String)> {

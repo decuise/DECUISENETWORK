@@ -992,7 +992,7 @@ pub async fn update_vehicle_and_payout_account(mut req: Request, env: &Env) -> R
 pub struct RiderRegisterSelfReq {
     pub full_name: String,
     pub phone: String,
-    pub rider_code: String,
+    pub rider_code: Option<String>,
     pub vehicle_type: Option<String>,
     pub email: Option<String>,
     pub make_model: Option<String>,
@@ -1021,71 +1021,30 @@ fn normalize_phone(phone: &str) -> String {
     phone.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
-const RIDER_HASH_ROUNDS: usize = 10_000;
-
-fn hash_rider_secret_salted(secret: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let salt = uuid::Uuid::new_v4().simple().to_string();
-    let trimmed = secret.trim();
-    let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
-    for _ in 1..RIDER_HASH_ROUNDS {
-        let mut h = Sha256::new();
-        h.update(&digest);
-        h.update(salt.as_bytes());
-        digest = h.finalize();
-    }
-    format!("v2:{salt}:{}", hex::encode(digest))
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn verify_rider_secret(secret: &str, stored_hash: &str) -> (bool, bool) {
-    use sha2::{Digest, Sha256};
-    let trimmed = secret.trim();
-    if let Some(rest) = stored_hash.strip_prefix("v2:") {
-        let Some((salt, expected_hex)) = rest.split_once(':') else {
-            return (false, false);
-        };
-        let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
-        for _ in 1..RIDER_HASH_ROUNDS {
-            let mut h = Sha256::new();
-            h.update(&digest);
-            h.update(salt.as_bytes());
-            digest = h.finalize();
-        }
-        return (constant_time_eq(&hex::encode(digest), expected_hex), false);
-    }
-    // Legacy unsalted SHA-256 verification (signals caller to upgrade hash transparently)
-    let legacy = hex::encode(Sha256::digest(trimmed.as_bytes()));
-    (constant_time_eq(&legacy, stored_hash), true)
-}
-
-fn hash_rider_code(code: &str) -> String {
-    hash_rider_secret_salted(code)
-}
-
 pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_header = match req.headers().get("Authorization").ok().flatten() {
+        Some(h) => h,
+        None => return json_err(401, "UNAUTHORIZED", "Missing Firebase Authorization header"),
+    };
+    let bearer = match auth_header.strip_prefix("Bearer ").map(str::trim) {
+        Some(t) if !t.is_empty() => t,
+        _ => return json_err(401, "UNAUTHORIZED", "Invalid Bearer token"),
+    };
+    let (fb_uid, token_email, _verified) =
+        match crate::auth::verify_firebase_or_dev_token(bearer, env).await {
+            Ok(v) => v,
+            Err((s, c, m)) => return json_err(s, c, &m),
+        };
+
     let body: RiderRegisterSelfReq = match req.json().await {
         Ok(b) => b,
-        Err(_) => return json_err(400, "INVALID_JSON", "Name, phone number, and rider code are required"),
+        Err(_) => return json_err(400, "INVALID_JSON", "Name and phone number are required"),
     };
     let full_name = body.full_name.trim().to_string();
     let phone = body.phone.trim().to_string();
     let phone_digits = normalize_phone(&phone);
-    let rider_code = body.rider_code.trim().to_string();
-    if full_name.is_empty() || phone_digits.len() < 6 || rider_code.len() < 4 {
-        return json_err(400, "VALIDATION_ERROR", "Full name, valid phone number, and rider code (min 4 chars) are required");
+    if full_name.is_empty() || phone_digits.len() < 6 {
+        return json_err(400, "VALIDATION_ERROR", "Full name and a valid phone number are required");
     }
 
     for url in [
@@ -1113,10 +1072,8 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
     let rider_id = new_id("rider");
     let veh_id = new_id("veh");
     let now = now_utc();
-    let fb_uid = format!("rider-{}", uuid::Uuid::new_v4().simple());
-    let supplied_email = body
-        .email
-        .as_deref()
+    let supplied_email = token_email
+        .or(body.email)
         .map(|s| s.trim().to_lowercase())
         .filter(|s| s.contains('@'));
     let email = supplied_email
@@ -1147,8 +1104,8 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         }
 
         let email_exists = db
-            .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
-            .bind(&[email.clone().into()])?
+            .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
+            .bind(&[email.clone().into(), fb_uid.clone().into()])?
             .first::<HashMap<String, serde_json::Value>>(None)
             .await?;
         if email_exists.is_some() {
@@ -1160,7 +1117,6 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         }
     }
 
-    let code_hash = hash_rider_code(&rider_code);
     let vehicle_type = body.vehicle_type.unwrap_or_else(|| "SCOOTER".to_string());
     let make_model = body.make_model.unwrap_or_default().trim().to_string();
     let plate_number = body.plate_number.unwrap_or_default().trim().to_uppercase();
@@ -1170,8 +1126,8 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         .run()
         .await?;
 
-    db.prepare("INSERT INTO riders (id, user_id, availability, status, approval_status, login_code, login_code_hash, source, created_at, updated_at) VALUES (?1, ?2, 'OFFLINE', 'PENDING', 'PENDING', ?3, ?4, 'SELF_SIGNUP', ?5, ?5)")
-        .bind(&[rider_id.clone().into(), uid.clone().into(), rider_code.into(), code_hash.into(), now.clone().into()])?
+    db.prepare("INSERT INTO riders (id, user_id, availability, status, approval_status, login_code, login_code_hash, source, created_at, updated_at) VALUES (?1, ?2, 'OFFLINE', 'PENDING', 'PENDING', NULL, NULL, 'SELF_SIGNUP', ?3, ?3)")
+        .bind(&[rider_id.clone().into(), uid.clone().into(), now.clone().into()])?
         .run()
         .await?;
 
@@ -1230,120 +1186,10 @@ pub struct RiderLoginCodeReq {
     pub rider_code: Option<String>,
 }
 
-pub async fn rider_login_with_code(mut req: Request, env: &Env) -> Result<Response> {
-    let body: RiderLoginCodeReq = match req.json().await {
-        Ok(b) => b,
-        Err(_) => return json_err(400, "INVALID_JSON", "Email and password are required"),
-    };
-
-    let secret_raw = body
-        .password
-        .as_deref()
-        .or(body.rider_code.as_deref())
-        .unwrap_or("")
-        .trim();
-    if secret_raw.is_empty() {
-        return json_err(400, "VALIDATION_ERROR", "Password is required");
-    }
-
-    let db = get_d1(env)?;
-    let email_opt = body
-        .email
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-
-    let row = if let Some(email) = email_opt {
-        db.prepare(
-            "SELECT u.id as user_id, u.email, u.phone, u.full_name, u.role, u.status as user_status,
-                    r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
-             FROM users u
-             JOIN riders r ON r.user_id = u.id
-             WHERE u.role = 'RIDER' AND LOWER(u.email) = ?1
-             LIMIT 1",
-        )
-        .bind(&[email.into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await?
-    } else {
-        let phone_digits = normalize_phone(body.phone.as_deref().unwrap_or(""));
-        if phone_digits.is_empty() {
-            return json_err(400, "VALIDATION_ERROR", "Email or phone number is required");
-        }
-        db.prepare(
-            "SELECT u.id as user_id, u.email, u.phone, u.full_name, u.role, u.status as user_status,
-                    r.id as rider_id, r.status as rider_status, r.approval_status, r.login_code_hash
-             FROM users u
-             JOIN riders r ON r.user_id = u.id
-             WHERE u.role = 'RIDER'
-               AND REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), ' ', ''), '-', ''), '+', ''), '(', '') = ?1
-             LIMIT 1",
-        )
-        .bind(&[phone_digits.into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await?
-    };
-
-    let Some(r) = row else {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
-    };
-
-    if let Some(name) = &body.full_name {
-        let trimmed = name.trim();
-        if !trimmed.is_empty() && val_str(r.get("full_name")).trim().to_lowercase() != trimmed.to_lowercase() {
-            return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
-        }
-    }
-
-    let stored_hash = val_str(r.get("login_code_hash"));
-    let (valid, needs_upgrade) = verify_rider_secret(secret_raw, &stored_hash);
-    if !valid {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email/phone or password");
-    }
-
-    let approval = val_str(r.get("approval_status"));
-    if approval == "PENDING" {
-        return json_err(403, "PENDING_APPROVAL", "Your rider application is pending admin approval.");
-    }
-    if approval != "APPROVED" || val_str(r.get("rider_status")) != "ACTIVE" {
-        return json_err(403, "ACCOUNT_INACTIVE", "Rider account is not active or was rejected.");
-    }
-
-    let user_id = val_str(r.get("user_id"));
-    let rider_id = val_str(r.get("rider_id"));
-    let session_hash = if needs_upgrade {
-        let upgraded = hash_rider_secret_salted(secret_raw);
-        let now = now_utc();
-        let _ = db
-            .prepare("UPDATE riders SET login_code_hash = ?1, updated_at = ?2 WHERE id = ?3")
-            .bind(&[upgraded.clone().into(), now.into(), rider_id.clone().into()])?
-            .run()
-            .await;
-        upgraded
-    } else {
-        stored_hash
-    };
-    let token = match crate::auth::issue_rider_session_token(&user_id, &session_hash, env) {
-        Ok(t) => t,
-        Err((s, c, m)) => return json_err(s, c, &m),
-    };
-
-    let mut resp = json_ok(
-        serde_json::json!({
-            "token": token,
-            "user_id": user_id,
-            "email": val_str(r.get("email")),
-            "phone": val_str(r.get("phone")),
-            "full_name": val_str(r.get("full_name")),
-            "role": val_str(r.get("role")),
-            "rider_id": val_str(r.get("rider_id")),
-            "status": val_str(r.get("user_status")),
-        }),
-        200,
-    )?;
-    let _ = resp.headers_mut().append(
-        "Set-Cookie",
-        &format!("decuise_rider_session={token}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=604800"),
-    );
-    Ok(resp)
+pub async fn rider_login_with_code(_req: Request, _env: &Env) -> Result<Response> {
+    json_err(
+        410,
+        "FIREBASE_AUTH_REQUIRED",
+        "Rider password login has moved to Firebase Authentication. Please update/refresh and sign in.",
+    )
 }

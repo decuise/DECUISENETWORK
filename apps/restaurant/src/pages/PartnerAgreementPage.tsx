@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { isValidEmail } from '@decuise/validation';
-import { apiClient } from '../lib/env';
+import { apiClient, firebaseService, setPartnerToken } from '../lib/env';
 
 interface VerifiedAgreementData {
   restaurant_id: string;
@@ -63,11 +63,12 @@ export const PartnerAgreementPage: React.FC = () => {
 
     setLoading(true);
     try {
+      setPartnerToken(null);
+      await firebaseService.login(normalizedEmail, password.trim());
       const res = await apiClient.post<VerifiedAgreementData>('/api/v1/partner/agreement/verify', {
         restaurant_id: restaurantId,
         token,
         email: normalizedEmail,
-        password: password.trim(),
       });
       if (res.data) {
         setVerifiedData(res.data);
@@ -77,6 +78,7 @@ export const PartnerAgreementPage: React.FC = () => {
         setStep(2);
       }
     } catch (err) {
+      await firebaseService.logout().catch(() => {});
       setError(err instanceof Error ? err.message : 'Unable to verify your credentials.');
     } finally {
       setLoading(false);
@@ -101,11 +103,11 @@ export const PartnerAgreementPage: React.FC = () => {
         restaurant_id: restaurantId,
         token,
         email: email.trim().toLowerCase(),
-        password: password.trim(),
         name: restName.trim(),
         address_line1: addressLine1.trim(),
         city: city.trim(),
       });
+      await firebaseService.logout().catch(() => {});
       setStep(4);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit agreement acceptance.');

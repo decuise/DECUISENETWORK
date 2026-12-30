@@ -2,15 +2,8 @@ use crate::auth::{authenticate_request, require_admin, require_permission, requi
 use crate::domain::models::{PlatformSettings, UserRole};
 use crate::utils::{d1_int, get_d1, json_err, json_ok, new_id, now_utc, val_i64, val_str};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use worker::*;
-
-fn hash_login_code(code: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(code.trim().as_bytes());
-    hex::encode(hasher.finalize())
-}
 
 pub(crate) async fn write_audit(
     db: &D1Database,
@@ -299,7 +292,7 @@ pub async fn create_restaurant_and_partner(mut req: Request, env: &Env) -> Resul
     let approval_status = if is_approved { "APPROVED" } else { "PENDING" };
     let ru_active: i64 = if is_approved { 1 } else { 0 };
     let trimmed_code = body.login_code.trim().to_string();
-    let login_code_hash = hash_login_code(&trimmed_code);
+    let login_code_hash = String::new();
 
     let cuisines_json = serde_json::to_string(&body.cuisine_types.unwrap_or_else(|| vec!["General".to_string()])).unwrap_or_else(|_| "[]".into());
 
@@ -452,7 +445,7 @@ pub struct ResetRestaurantCodeReq {
     pub login_code: Option<String>,
 }
 
-pub async fn reset_restaurant_login_code(mut req: Request, env: &Env, rest_id: &str) -> Result<Response> {
+pub async fn reset_restaurant_login_code(req: Request, env: &Env, _rest_id: &str) -> Result<Response> {
     let user = match authenticate_request(&req, env).await {
         Ok(u) => u,
         Err((s, c, m)) => return json_err(s, c, &m),
@@ -460,48 +453,10 @@ pub async fn reset_restaurant_login_code(mut req: Request, env: &Env, rest_id: &
     if let Err((s, c, m)) = require_admin(&user) {
         return json_err(s, c, &m);
     }
-    let body: ResetRestaurantCodeReq = req.json().await.unwrap_or(ResetRestaurantCodeReq { login_code: None });
-    let new_code = match body.login_code {
-        Some(c) if !c.trim().is_empty() => c.trim().to_string(),
-        _ => format!("DEC-{}", &uuid::Uuid::new_v4().simple().to_string()[..6].to_uppercase()),
-    };
-    if new_code.len() < 4 {
-        return json_err(400, "VALIDATION_ERROR", "Login code must be at least 4 characters");
-    }
-
-    let db = get_d1(env)?;
-    let existing = db
-        .prepare("SELECT id FROM restaurants WHERE id = ?1")
-        .bind(&[rest_id.into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await?;
-    if existing.is_none() {
-        return json_err(404, "NOT_FOUND", "Restaurant not found");
-    }
-
-    let code_hash = hash_login_code(&new_code);
-    db.prepare("UPDATE restaurant_users SET login_code_hash = ?1, login_code = ?2 WHERE restaurant_id = ?3 AND role = 'OWNER'")
-        .bind(&[code_hash.into(), new_code.clone().into(), rest_id.into()])?
-        .run()
-        .await?;
-
-    write_audit(
-        &db,
-        &user.id,
-        user.role.as_str(),
-        "RESET_RESTAURANT_LOGIN_CODE",
-        "RESTAURANT",
-        rest_id,
-        serde_json::json!({ "reset": true }),
-    )
-    .await;
-
-    json_ok(
-        serde_json::json!({
-            "restaurant_id": rest_id,
-            "login_code": new_code
-        }),
-        200,
+    json_err(
+        410,
+        "FIREBASE_AUTH_REQUIRED",
+        "Login codes are removed. All accounts authenticate with Firebase Auth.",
     )
 }
 
@@ -561,7 +516,7 @@ pub async fn delete_restaurant_admin(req: Request, env: &Env, rest_id: &str) -> 
     }
 
     let owner_rows = db
-        .prepare("SELECT user_id FROM restaurant_users WHERE restaurant_id = ?1")
+        .prepare("SELECT ru.user_id, u.firebase_uid FROM restaurant_users ru JOIN users u ON u.id = ru.user_id WHERE ru.restaurant_id = ?1")
         .bind(&[rest_id.into()])?
         .all()
         .await?
@@ -579,6 +534,9 @@ pub async fn delete_restaurant_admin(req: Request, env: &Env, rest_id: &str) -> 
                 .bind(&[uid.into()])?
                 .run()
                 .await;
+        }
+        if let Some(fb_uid) = row.get("firebase_uid").and_then(|v| v.as_str()) {
+            let _ = crate::notifications::firebase_auth::delete_firebase_auth_user(env, fb_uid).await;
         }
     }
 
@@ -707,7 +665,7 @@ pub async fn create_rider_admin(mut req: Request, env: &Env) -> Result<Response>
         .map(|e| e.trim().to_lowercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| format!("rider.{}.{}@decuise.rider", phone_digits, &uid[uid.len().saturating_sub(4)..]));
-    let code_hash = hash_login_code(&trimmed_code);
+    let code_hash = String::new();
     let vehicle_type = body.vehicle_type.unwrap_or_else(|| "SCOOTER".to_string());
 
     db.prepare("INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'RIDER', 'ACTIVE', 1, ?6, ?6)")
@@ -775,7 +733,7 @@ pub async fn update_rider_admin(mut req: Request, env: &Env, rider_id: &str) -> 
         if trimmed.len() < 4 {
             return json_err(400, "VALIDATION_ERROR", "Rider code must be at least 4 characters");
         }
-        let code_hash = hash_login_code(trimmed);
+        let code_hash = String::new();
         db.prepare("UPDATE riders SET login_code = ?1, login_code_hash = ?2, updated_at = ?3 WHERE id = ?4")
             .bind(&[trimmed.into(), code_hash.into(), now.into(), rider_id.into()])?
             .run()

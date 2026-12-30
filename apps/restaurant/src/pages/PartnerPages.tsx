@@ -312,10 +312,10 @@ export const PartnerRegisterPage: React.FC = () => {
     if (restaurantName.trim().length < 2) return setError('Please enter your restaurant name.');
     setLoading(true);
     try {
+      await firebaseService.register(email.trim().toLowerCase(), password.trim());
       const res = await apiClient.post<{ message?: string }>('/api/v1/auth/partner-register', {
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
-        password: password.trim(),
         restaurant_name: restaurantName.trim(),
         phone: phone.trim(),
         city: city.trim(),
@@ -323,12 +323,14 @@ export const PartnerRegisterPage: React.FC = () => {
         latitude: latitude ? Number(latitude) : undefined,
         longitude: longitude ? Number(longitude) : undefined,
       });
+      await firebaseService.logout().catch(() => {});
       setDoneMsg(
         res.data?.message ||
           'Your restaurant partner account has been submitted and is awaiting admin approval.'
       );
       setStep(5);
     } catch (err) {
+      await firebaseService.logout().catch(() => {});
       setError(err instanceof Error ? err.message : 'Unable to create partner account.');
     } finally {
       setLoading(false);

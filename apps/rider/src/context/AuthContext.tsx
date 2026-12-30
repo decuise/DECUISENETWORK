@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User } from '@decuise/shared-types';
-import { apiClient, firebaseService, getRiderToken, setRiderToken } from '../lib/env';
+import { apiClient, firebaseService, setRiderToken } from '../lib/env';
 import { unregisterRiderPushToken } from '../lib/pushNotifications';
 
 const RIDER_USER_KEY = 'decuise_rider_user';
@@ -55,23 +55,24 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(() => (getRiderToken() ? readStoredUser() : null));
-  const [loading, setLoading] = useState(() => Boolean(getRiderToken() && !readStoredUser()));
+  const [user, setUser] = useState<User | null>(() => readStoredUser());
+  const [loading, setLoading] = useState(true);
 
   const loadRider = async () => {
-    const token = getRiderToken();
-    if (!token) {
-      storeUser(null);
-      setUser(null);
-      return;
-    }
+    setRiderToken(null);
     try {
+      const token = firebaseService.isConfigured ? await firebaseService.getIdToken() : null;
+      if (!token) {
+        storeUser(null);
+        setUser(null);
+        return;
+      }
       const res = await apiClient.get<User>('/api/v1/auth/me');
       if (res.data?.role === 'RIDER') {
         setUser(res.data);
         storeUser(res.data);
       } else {
-        setRiderToken(null);
+        await firebaseService.logout().catch(() => {});
         storeUser(null);
         setUser(null);
       }
@@ -79,7 +80,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Only clear stored session on real 401/403 auth errors, not temporary network blips
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
       if (msg.includes('401') || msg.includes('403') || msg.includes('unauthorized') || msg.includes('invalid') || msg.includes('expired')) {
-        setRiderToken(null);
         storeUser(null);
         setUser(null);
       }
@@ -91,62 +91,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = async (emailOrPhone: string, password: string) => {
-    const trimmed = emailOrPhone.trim();
-    const isEmail = trimmed.includes('@');
-    const res = await apiClient.post<{
-      token: string;
-      user_id: string;
-      email: string;
-      phone: string;
-      full_name: string;
-      role: User['role'];
-      rider_id: string;
-      status: User['status'];
-    }>(
-      '/api/v1/auth/rider-login-code',
-      isEmail
-        ? { email: trimmed.toLowerCase(), password: password.trim() }
-        : { phone: trimmed, rider_code: password.trim() }
-    );
-    if (res.data) {
-      setRiderToken(res.data.token);
-      const nextUser: User = {
-        id: res.data.user_id,
-        firebase_uid: '',
-        email: res.data.email,
-        phone: res.data.phone,
-        full_name: res.data.full_name,
-        role: res.data.role,
-        status: res.data.status,
-        email_verified: true,
-        rider_id: res.data.rider_id,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      storeUser(nextUser);
-      setUser(nextUser);
+    const trimmed = emailOrPhone.trim().toLowerCase();
+    if (!trimmed.includes('@')) {
+      throw new Error('Please sign in with your registered email address and password.');
+    }
+    setRiderToken(null);
+    await firebaseService.login(trimmed, password.trim());
+    try {
+      const res = await apiClient.get<User>('/api/v1/auth/me');
+      if (!res.data || res.data.role !== 'RIDER') {
+        await firebaseService.logout().catch(() => {});
+        throw new Error('This account is not a DECuise Rider account.');
+      }
+      storeUser(res.data);
+      setUser(res.data);
+    } catch (err) {
+      await firebaseService.logout().catch(() => {});
+      throw err;
     }
   };
 
   const registerSelf = async (payload: RiderRegisterPayload) => {
-    const res = await apiClient.post<{ message?: string }>('/api/v1/auth/rider-register', {
-      full_name: payload.fullName.trim(),
-      email: payload.email.trim().toLowerCase(),
-      phone: payload.phone.trim(),
-      rider_code: payload.riderCode.trim(),
-      vehicle_type: payload.vehicleType,
-      make_model: payload.makeModel?.trim() || '',
-      plate_number: payload.plateNumber?.trim().toUpperCase() || '',
-      rc_number: payload.rcNumber?.trim().toUpperCase() || '',
-      rc_image_url: payload.rcImageUrl || '',
-      dl_number: payload.dlNumber?.trim().toUpperCase() || '',
-      dl_image_url: payload.dlImageUrl || '',
-      pan_number: payload.panNumber?.trim().toUpperCase() || '',
-      pan_image_url: payload.panImageUrl || '',
-      aadhaar_number: payload.aadhaarNumber?.trim() || '',
-      aadhaar_image_url: payload.aadhaarImageUrl || '',
-    });
-    return res.data?.message || 'Application submitted. Awaiting admin approval.';
+    setRiderToken(null);
+    await firebaseService.register(payload.email.trim().toLowerCase(), payload.riderCode.trim());
+    try {
+      const res = await apiClient.post<{ message?: string }>('/api/v1/auth/rider-register', {
+        full_name: payload.fullName.trim(),
+        email: payload.email.trim().toLowerCase(),
+        phone: payload.phone.trim(),
+        vehicle_type: payload.vehicleType,
+        make_model: payload.makeModel?.trim() || '',
+        plate_number: payload.plateNumber?.trim().toUpperCase() || '',
+        rc_number: payload.rcNumber?.trim().toUpperCase() || '',
+        rc_image_url: payload.rcImageUrl || '',
+        dl_number: payload.dlNumber?.trim().toUpperCase() || '',
+        dl_image_url: payload.dlImageUrl || '',
+        pan_number: payload.panNumber?.trim().toUpperCase() || '',
+        pan_image_url: payload.panImageUrl || '',
+        aadhaar_number: payload.aadhaarNumber?.trim() || '',
+        aadhaar_image_url: payload.aadhaarImageUrl || '',
+      });
+      await firebaseService.logout().catch(() => {});
+      return res.data?.message || 'Application submitted. Awaiting admin approval.';
+    } catch (err) {
+      await firebaseService.logout().catch(() => {});
+      throw err;
+    }
   };
 
   const logout = async () => {

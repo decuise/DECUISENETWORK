@@ -814,144 +814,19 @@ pub async fn partner_update_profile(mut req: Request, env: &Env) -> Result<Respo
     json_ok(serde_json::json!({ "updated": true }), 200)
 }
 
-#[derive(Deserialize)]
-pub struct PartnerLoginCodeReq {
-    pub email: String,
-    pub login_code: String,
-}
-
-const PARTNER_HASH_ROUNDS: usize = 10_000;
-
-fn hash_partner_secret_salted(secret: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let salt = uuid::Uuid::new_v4().simple().to_string();
-    let trimmed = secret.trim();
-    let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
-    for _ in 1..PARTNER_HASH_ROUNDS {
-        let mut h = Sha256::new();
-        h.update(&digest);
-        h.update(salt.as_bytes());
-        digest = h.finalize();
-    }
-    format!("v2:{salt}:{}", hex::encode(digest))
-}
-
-fn verify_partner_secret(secret: &str, stored_hash: &str) -> (bool, bool) {
-    use sha2::{Digest, Sha256};
-    let ct_eq = |a: &str, b: &str| {
-        let ab = a.as_bytes();
-        let bb = b.as_bytes();
-        if ab.len() != bb.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (x, y) in ab.iter().zip(bb.iter()) {
-            diff |= x ^ y;
-        }
-        diff == 0
-    };
-    let trimmed = secret.trim();
-    if let Some(rest) = stored_hash.strip_prefix("v2:") {
-        let Some((salt, expected_hex)) = rest.split_once(':') else {
-            return (false, false);
-        };
-        let mut digest = Sha256::digest(format!("{salt}:{trimmed}").as_bytes());
-        for _ in 1..PARTNER_HASH_ROUNDS {
-            let mut h = Sha256::new();
-            h.update(&digest);
-            h.update(salt.as_bytes());
-            digest = h.finalize();
-        }
-        return (ct_eq(&hex::encode(digest), expected_hex), false);
-    }
-    let legacy = hex::encode(Sha256::digest(trimmed.as_bytes()));
-    (ct_eq(&legacy, stored_hash), true)
-}
-
-pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Response> {
-    let body: PartnerLoginCodeReq = match req.json().await {
-        Ok(b) => b,
-        Err(_) => return json_err(400, "INVALID_JSON", "Email and login code are required"),
-    };
-    let email = body.email.trim().to_lowercase();
-    let code_raw = body.login_code.trim();
-    if code_raw.is_empty() {
-        return json_err(400, "VALIDATION_ERROR", "Login code is required");
-    }
-
-    let db = get_d1(env)?;
-    let row = db
-        .prepare(
-            "SELECT u.id as user_id, u.email, u.full_name, u.role, u.status as user_status,
-                    r.id as restaurant_id, r.name as restaurant_name, r.status as rest_status, r.agreement_status,
-                    ru.id as ru_id, ru.is_active, ru.login_code_hash
-             FROM users u
-             JOIN restaurant_users ru ON ru.user_id = u.id
-             JOIN restaurants r ON r.id = ru.restaurant_id
-             WHERE LOWER(u.email) = ?1 LIMIT 1"
-        )
-        .bind(&[email.into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await?;
-
-    let Some(r) = row else {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid restaurant email or login code");
-    };
-
-    let stored_hash = val_str(r.get("login_code_hash"));
-    let (valid, needs_upgrade) = verify_partner_secret(code_raw, &stored_hash);
-    if !valid {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid restaurant email or login code");
-    }
-    if val_str(r.get("agreement_status")) != "APPROVED" || val_str(r.get("rest_status")) != "ACTIVE" || !val_bool(r.get("is_active")) {
-        return json_err(403, "AGREEMENT_NOT_APPROVED", "Restaurant agreement is not approved; account is not activated");
-    }
-
-    let user_id = val_str(r.get("user_id"));
-    let session_hash = if needs_upgrade {
-        let upgraded = hash_partner_secret_salted(code_raw);
-        let ru_id = val_str(r.get("ru_id"));
-        if !ru_id.is_empty() {
-            let _ = db
-                .prepare("UPDATE restaurant_users SET login_code_hash = ?1 WHERE id = ?2")
-                .bind(&[upgraded.clone().into(), ru_id.into()])?
-                .run()
-                .await;
-        }
-        upgraded
-    } else {
-        stored_hash
-    };
-    let token = match crate::auth::issue_partner_session_token(&user_id, &session_hash, env) {
-        Ok(t) => t,
-        Err((s, c, m)) => return json_err(s, c, &m),
-    };
-
-    let mut resp = json_ok(
-        serde_json::json!({
-            "token": token,
-            "user_id": user_id,
-            "email": val_str(r.get("email")),
-            "full_name": val_str(r.get("full_name")),
-            "role": val_str(r.get("role")),
-            "restaurant_id": val_str(r.get("restaurant_id")),
-            "restaurant_name": val_str(r.get("restaurant_name")),
-            "status": val_str(r.get("user_status")),
-        }),
-        200,
-    )?;
-    let _ = resp.headers_mut().append(
-        "Set-Cookie",
-        &format!("decuise_partner_session={token}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=604800"),
-    );
-    Ok(resp)
+pub async fn partner_login_with_code(_req: Request, _env: &Env) -> Result<Response> {
+    json_err(
+        410,
+        "FIREBASE_AUTH_REQUIRED",
+        "Partner password login has moved to Firebase Authentication. Please refresh and sign in.",
+    )
 }
 
 #[derive(Deserialize)]
 pub struct PartnerRegisterSelfReq {
     pub full_name: String,
     pub email: String,
-    pub password: String,
+    pub password: Option<String>,
     pub restaurant_name: String,
     pub phone: Option<String>,
     pub city: Option<String>,
@@ -961,14 +836,30 @@ pub struct PartnerRegisterSelfReq {
 }
 
 pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_header = match req.headers().get("Authorization").ok().flatten() {
+        Some(h) => h,
+        None => return json_err(401, "UNAUTHORIZED", "Missing Firebase Authorization header"),
+    };
+    let token = match auth_header.strip_prefix("Bearer ").map(str::trim) {
+        Some(t) if !t.is_empty() => t,
+        _ => return json_err(401, "UNAUTHORIZED", "Invalid Bearer token"),
+    };
+    let (firebase_uid, token_email, _email_verified) =
+        match crate::auth::verify_firebase_or_dev_token(token, env).await {
+            Ok(v) => v,
+            Err((s, c, m)) => return json_err(s, c, &m),
+        };
+
     let body: PartnerRegisterSelfReq = match req.json().await {
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Invalid registration payload"),
     };
 
     let full_name = body.full_name.trim().to_string();
-    let email = body.email.trim().to_lowercase();
-    let password = body.password.trim().to_string();
+    let email = token_email
+        .unwrap_or_else(|| body.email.trim().to_lowercase())
+        .trim()
+        .to_lowercase();
     let restaurant_name = body.restaurant_name.trim().to_string();
     let phone = body.phone.unwrap_or_default().trim().to_string();
     let city = body.city.unwrap_or_default().trim().to_string();
@@ -979,9 +870,6 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
     }
     if !email.contains('@') || !email.contains('.') {
         return json_err(400, "VALIDATION_ERROR", "A valid email address is required.");
-    }
-    if password.len() < 6 {
-        return json_err(400, "VALIDATION_ERROR", "Password must be at least 6 characters.");
     }
     if restaurant_name.len() < 2 {
         return json_err(400, "VALIDATION_ERROR", "Restaurant name is required.");
@@ -1012,8 +900,8 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
 
     // Strict one-email = one-dashboard policy
     let existing = db
-        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
-        .bind(&[email.clone().into()])?
+        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
+        .bind(&[email.clone().into(), firebase_uid.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
     if existing.is_some() {
@@ -1027,7 +915,6 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
     let rest_id = new_id("rest");
     let user_id = new_id("usr");
     let ru_id = new_id("ru");
-    let firebase_uid = format!("partner-{}", uuid::Uuid::new_v4().simple());
     let slug_base: String = restaurant_name
         .to_lowercase()
         .chars()
@@ -1039,7 +926,6 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
         &rest_id[rest_id.len().saturating_sub(5)..]
     );
     let now = now_utc();
-    let password_hash = hash_partner_secret_salted(&password);
 
     db.prepare(
         "INSERT INTO restaurants (
@@ -1081,9 +967,9 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
 
     db.prepare(
         "INSERT INTO restaurant_users (id, restaurant_id, user_id, role, is_active, login_code_hash, login_code)
-         VALUES (?1, ?2, ?3, 'OWNER', 0, ?4, NULL)",
+         VALUES (?1, ?2, ?3, 'OWNER', 0, NULL, NULL)",
     )
-    .bind(&[ru_id.into(), rest_id.clone().into(), user_id.into(), password_hash.into()])?
+    .bind(&[ru_id.into(), rest_id.clone().into(), user_id.into()])?
     .run()
     .await?;
 
@@ -1287,15 +1173,30 @@ pub struct VerifyAgreementReq {
 /// Public partner agreement step 1: verifies email, password, and signed link token
 /// (allowed even when the restaurant is still PENDING / NOT_APPROVED).
 pub async fn verify_partner_agreement_credentials(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_header = match req.headers().get("Authorization").ok().flatten() {
+        Some(h) => h,
+        None => return json_err(401, "UNAUTHORIZED", "Please sign in with Firebase Auth to verify the agreement."),
+    };
+    let bearer = match auth_header.strip_prefix("Bearer ").map(str::trim) {
+        Some(t) if !t.is_empty() => t,
+        _ => return json_err(401, "UNAUTHORIZED", "Invalid Bearer token"),
+    };
+    let (fb_uid, token_email, _) = match crate::auth::verify_firebase_or_dev_token(bearer, env).await {
+        Ok(v) => v,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+
     let body: VerifyAgreementReq = match req.json().await {
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Invalid verification payload"),
     };
     let rest_id = body.restaurant_id.trim();
-    let email = body.email.trim().to_lowercase();
-    let password = body.password.trim();
-    if rest_id.is_empty() || email.is_empty() || password.is_empty() {
-        return json_err(400, "VALIDATION_ERROR", "Email and password are required.");
+    let email = token_email
+        .unwrap_or_else(|| body.email.trim().to_lowercase())
+        .trim()
+        .to_lowercase();
+    if rest_id.is_empty() || email.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "Email is required.");
     }
     if !verify_agreement_token(rest_id, &email, &body.token, env) {
         return json_err(403, "INVALID_OR_EXPIRED_LINK", "This agreement link is invalid or has expired. Ask Admin to resend it.");
@@ -1305,7 +1206,7 @@ pub async fn verify_partner_agreement_credentials(mut req: Request, env: &Env) -
     let row = db
         .prepare(
             "SELECT r.id, r.name, r.address_line1, r.city, r.agreement_status, r.status,
-                    u.full_name as partner_name, u.email as partner_email, ru.login_code_hash
+                    u.full_name as partner_name, u.email as partner_email, u.firebase_uid
              FROM restaurants r
              JOIN restaurant_users ru ON ru.restaurant_id = r.id
              JOIN users u ON u.id = ru.user_id
@@ -1315,13 +1216,12 @@ pub async fn verify_partner_agreement_credentials(mut req: Request, env: &Env) -
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
     let Some(r) = row else {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password for this restaurant.");
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid partner account for this restaurant.");
     };
 
-    let stored_hash = val_str(r.get("login_code_hash"));
-    let (valid, _) = verify_partner_secret(password, &stored_hash);
-    if !valid {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    let stored_uid = val_str(r.get("firebase_uid"));
+    if stored_uid != fb_uid {
+        return json_err(403, "FORBIDDEN", "Signed-in Firebase account does not match this restaurant partner.");
     }
 
     json_ok(
@@ -1345,7 +1245,7 @@ pub struct AcceptAgreementReq {
     pub restaurant_id: String,
     pub token: String,
     pub email: String,
-    pub password: String,
+    pub password: Option<String>,
     pub name: String,
     pub address_line1: String,
     pub city: Option<String>,
@@ -1354,13 +1254,28 @@ pub struct AcceptAgreementReq {
 /// Public partner agreement final step: confirms restaurant name/address, marks agreement APPROVED,
 /// and activates the partner & restaurant account.
 pub async fn accept_partner_agreement(mut req: Request, env: &Env) -> Result<Response> {
+    let auth_header = match req.headers().get("Authorization").ok().flatten() {
+        Some(h) => h,
+        None => return json_err(401, "UNAUTHORIZED", "Please sign in with Firebase Auth to sign the agreement."),
+    };
+    let bearer = match auth_header.strip_prefix("Bearer ").map(str::trim) {
+        Some(t) if !t.is_empty() => t,
+        _ => return json_err(401, "UNAUTHORIZED", "Invalid Bearer token"),
+    };
+    let (fb_uid, token_email, _) = match crate::auth::verify_firebase_or_dev_token(bearer, env).await {
+        Ok(v) => v,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+
     let body: AcceptAgreementReq = match req.json().await {
         Ok(b) => b,
         Err(_) => return json_err(400, "INVALID_JSON", "Invalid agreement acceptance payload"),
     };
     let rest_id = body.restaurant_id.trim();
-    let email = body.email.trim().to_lowercase();
-    let password = body.password.trim();
+    let email = token_email
+        .unwrap_or_else(|| body.email.trim().to_lowercase())
+        .trim()
+        .to_lowercase();
     let confirmed_name = body.name.trim();
     let confirmed_addr = body.address_line1.trim();
     let confirmed_city = body.city.unwrap_or_default().trim().to_string();
@@ -1375,7 +1290,7 @@ pub async fn accept_partner_agreement(mut req: Request, env: &Env) -> Result<Res
     let db = get_d1(env)?;
     let row = db
         .prepare(
-            "SELECT r.id, u.id as user_id, u.full_name, ru.id as ru_id, ru.login_code_hash
+            "SELECT r.id, u.id as user_id, u.full_name, u.firebase_uid, ru.id as ru_id
              FROM restaurants r
              JOIN restaurant_users ru ON ru.restaurant_id = r.id
              JOIN users u ON u.id = ru.user_id
@@ -1385,13 +1300,12 @@ pub async fn accept_partner_agreement(mut req: Request, env: &Env) -> Result<Res
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
     let Some(r) = row else {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid partner account.");
     };
 
-    let stored_hash = val_str(r.get("login_code_hash"));
-    let (valid, _) = verify_partner_secret(password, &stored_hash);
-    if !valid {
-        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    let stored_uid = val_str(r.get("firebase_uid"));
+    if stored_uid != fb_uid {
+        return json_err(403, "FORBIDDEN", "Signed-in Firebase account does not match this restaurant partner.");
     }
 
     let user_id = val_str(r.get("user_id"));
