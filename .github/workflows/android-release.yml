@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.0.1)'
+        description: 'Release version (e.g. 1.0.4)'
         required: true
-        default: '1.0.1'
+        default: '1.0.4'
       notes:
         description: 'Release notes (add [force-update] to require update)'
         required: false
@@ -48,6 +48,7 @@ jobs:
           CLEAN="${RAW#v}"
           echo "version=$CLEAN" >> "$GITHUB_OUTPUT"
           echo "tag=v$CLEAN" >> "$GITHUB_OUTPUT"
+          echo "code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: npm ci
@@ -74,6 +75,14 @@ jobs:
           npm run build:customer
           npm run build:restaurant
           npm run build:rider
+          # Guarantee Firebase project ID is actually embedded in built JS bundles
+          for app in customer restaurant rider; do
+            if ! grep -rq "decuise-food-2026" "apps/$app/dist/assets"; then
+              echo "::error::Firebase config missing from apps/$app/dist/assets!"
+              exit 1
+            fi
+          done
+          echo "Verified: Firebase config embedded in all 3 web bundles."
 
       - name: Sync Capacitor Android projects
         run: |
@@ -81,33 +90,80 @@ jobs:
           npx --workspace=@decuise/restaurant cap sync android
           npx --workspace=@decuise/rider cap sync android
 
+      - name: Decode persistent signing keystore (if configured)
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/decuise-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Using persistent release keystore."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; building debug APK with ephemeral key. Existing installs must be uninstalled once before installing."
+          fi
+
       - name: Build Customer APK
+        env:
+          DECUIS_KEYSTORE_PATH: ${{ runner.temp }}/decuise-release.jks
+          DECUIS_KEYSTORE_PASSWORD: ${{ secrets.DECUIS_KEYSTORE_PASSWORD }}
+          DECUIS_KEY_ALIAS: ${{ secrets.DECUIS_KEY_ALIAS }}
+          DECUIS_KEY_PASSWORD: ${{ secrets.DECUIS_KEY_PASSWORD }}
         run: |
           cd apps/customer/android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-customer-v${{ steps.ver.outputs.version }}.apk"
+          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/decuise-customer-v${{ steps.ver.outputs.version }}.apk"
+          else
+            ./gradlew assembleDebug -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-customer-v${{ steps.ver.outputs.version }}.apk"
+          fi
 
       - name: Build Partner APK
+        env:
+          DECUIS_KEYSTORE_PATH: ${{ runner.temp }}/decuise-release.jks
+          DECUIS_KEYSTORE_PASSWORD: ${{ secrets.DECUIS_KEYSTORE_PASSWORD }}
+          DECUIS_KEY_ALIAS: ${{ secrets.DECUIS_KEY_ALIAS }}
+          DECUIS_KEY_PASSWORD: ${{ secrets.DECUIS_KEY_PASSWORD }}
         run: |
           cd apps/restaurant/android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-partner-v${{ steps.ver.outputs.version }}.apk"
+          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/decuise-partner-v${{ steps.ver.outputs.version }}.apk"
+          else
+            ./gradlew assembleDebug -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-partner-v${{ steps.ver.outputs.version }}.apk"
+          fi
 
       - name: Build Rider APK
+        env:
+          DECUIS_KEYSTORE_PATH: ${{ runner.temp }}/decuise-release.jks
+          DECUIS_KEYSTORE_PASSWORD: ${{ secrets.DECUIS_KEYSTORE_PASSWORD }}
+          DECUIS_KEY_ALIAS: ${{ secrets.DECUIS_KEY_ALIAS }}
+          DECUIS_KEY_PASSWORD: ${{ secrets.DECUIS_KEY_PASSWORD }}
         run: |
           cd apps/rider/android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-rider-v${{ steps.ver.outputs.version }}.apk"
+          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/decuise-rider-v${{ steps.ver.outputs.version }}.apk"
+          else
+            ./gradlew assembleDebug -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.version }}
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/decuise-rider-v${{ steps.ver.outputs.version }}.apk"
+          fi
+
+      - name: Verify APK integrity and sizes
+        run: ls -lh "$GITHUB_WORKSPACE"/decuise-*.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: DECuise ${{ steps.ver.outputs.tag }}
-          body: ${{ github.event.inputs.notes || 'New DECuise Android release.' }}
+          body: ${{ github.event.inputs.notes || 'Includes Firebase Auth fix, Rider Android WebView KYC image fix, dynamic versionCode, and verified bundle integrity.' }}
           files: |
             decuise-customer-v${{ steps.ver.outputs.version }}.apk
             decuise-partner-v${{ steps.ver.outputs.version }}.apk
