@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PushNotificationBridge } from './components/PushNotificationBridge';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
+import { DecuiseSplashScreen } from './components/DecuiseSplashScreen';
 import {
   RiderDashboardPage,
   RiderEarningsPage,
@@ -28,6 +29,7 @@ export const App: React.FC = () => (
     <AuthProvider>
       <PushNotificationBridge />
       <AppUpdateChecker />
+      <DecuiseSplashScreen />
       <Routes>
         <Route path="/login" element={<RiderLoginPage />} />
         <Route path="/" element={<ProtectedRider><RiderDashboardPage /></ProtectedRider>} />

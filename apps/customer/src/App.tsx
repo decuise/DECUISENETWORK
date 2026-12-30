@@ -36,6 +36,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
 export const App: React.FC = () => {
   const [showNativeIntro, setShowNativeIntro] = useState(() => Capacitor.isNativePlatform());
+  const [introFadingOut, setIntroFadingOut] = useState(false);
   const [devUnlocked, setDevUnlocked] = useState(() => {
     if (Capacitor.isNativePlatform()) return true;
     try {
@@ -70,8 +71,12 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!showNativeIntro) return;
-    const t = setTimeout(() => setShowNativeIntro(false), 2100);
-    return () => clearTimeout(t);
+    const fadeTimer = setTimeout(() => setIntroFadingOut(true), 2300);
+    const hideTimer = setTimeout(() => setShowNativeIntro(false), 2750);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(hideTimer);
+    };
   }, [showNativeIntro]);
 
   if (typeof window !== 'undefined' && window.location.pathname === '/privacy') {
@@ -84,11 +89,11 @@ export const App: React.FC = () => {
       <>
         {showNativeIntro && (
           <div
-            className="fixed inset-0 z-[100] bg-brand-white flex items-center justify-center"
+            className="fixed inset-0 z-[9999] bg-white flex items-center justify-center"
             role="status"
-            aria-label="Loading Decuise"
+            aria-label="Loading decuise"
           >
-            <DecuiseWritingAnimation showWelcome />
+            <DecuiseWritingAnimation fadingOut={introFadingOut} />
           </div>
         )}
         <ComingSoonPage />
@@ -100,11 +105,11 @@ export const App: React.FC = () => {
     <BrowserRouter>
       {showNativeIntro && (
         <div
-          className="fixed inset-0 z-[100] bg-brand-white flex items-center justify-center"
+          className="fixed inset-0 z-[9999] bg-white flex items-center justify-center"
           role="status"
-          aria-label="Loading Decuise"
+          aria-label="Loading decuise"
         >
-          <DecuiseWritingAnimation showWelcome />
+          <DecuiseWritingAnimation fadingOut={introFadingOut} />
         </div>
       )}
       <AuthProvider>

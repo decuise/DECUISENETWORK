@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { PartnerShell } from './components/PartnerShell';
 import { PushNotificationBridge } from './components/PushNotificationBridge';
 import { AppUpdateChecker } from './components/AppUpdateChecker';
+import { DecuiseSplashScreen } from './components/DecuiseSplashScreen';
 import {
   PartnerCommissionPage,
   PartnerDashboardPage,
@@ -35,6 +36,7 @@ export const App: React.FC = () => (
     <AuthProvider>
       <PushNotificationBridge />
       <AppUpdateChecker />
+      <DecuiseSplashScreen />
       <Routes>
         <Route path="/login" element={<PartnerLoginPage />} />
         <Route path="/register" element={<PartnerRegisterPage />} />
