@@ -7,65 +7,103 @@ export const DecuiseWritingAnimation: React.FC<{
 }> = ({ fadingOut = false, className = '' }) => {
   return (
     <div
-      className={`flex flex-col items-center justify-between w-full min-h-screen bg-white select-none py-16 px-6 transition-opacity duration-500 ${
-        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      className={`relative grid grid-rows-[1fr_auto_1fr] items-center justify-items-center w-full min-h-[100dvh] bg-white select-none px-6 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2.75rem,env(safe-area-inset-bottom))] transition-all duration-[450ms] ease-out ${
+        fadingOut ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       } ${className}`}
     >
       <style>{`
-        @keyframes decuiseLogoIn {
-          0% { opacity: 0; transform: scale(0.84) translateY(10px); }
+        @keyframes decuiseLogoSpring {
+          0%   { opacity: 0; transform: scale(0.72) translateY(14px); }
+          65%  { opacity: 1; transform: scale(1.04) translateY(-2px); }
           100% { opacity: 1; transform: scale(1) translateY(0); }
         }
-        @keyframes decuiseCursiveWrite {
-          0% { clip-path: inset(-16px 100% -16px -16px); opacity: 0.4; }
-          10% { opacity: 1; }
-          100% { clip-path: inset(-16px -16px -16px -16px); opacity: 1; }
+        @keyframes decuiseHaloPulse {
+          0%   { opacity: 0; transform: scale(0.78); }
+          50%  { opacity: 0.45; transform: scale(1.16); }
+          100% { opacity: 0; transform: scale(1.38); }
         }
-        @keyframes decuiseBrandIn {
-          0% { opacity: 0; transform: translateY(10px); }
+        @keyframes decuiseInkWrite {
+          0%   { clip-path: inset(-24px 100% -24px -24px); transform: translateY(4px); opacity: 0.15; }
+          12%  { opacity: 1; }
+          100% { clip-path: inset(-24px -24px -24px -24px); transform: translateY(0); opacity: 1; }
+        }
+        @keyframes decuiseRuleDraw {
+          0%   { opacity: 0; transform: scaleX(0); }
+          100% { opacity: 1; transform: scaleX(1); }
+        }
+        @keyframes decuiseAttributionIn {
+          0%   { opacity: 0; transform: translateY(10px); }
           100% { opacity: 1; transform: translateY(0); }
         }
-        .decuise-splash-logo {
-          animation: decuiseLogoIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        .ds-logo-wrap {
+          position: relative;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .ds-halo {
+          position: absolute;
+          inset: -6px;
+          border-radius: 9999px;
+          background: radial-gradient(circle, rgba(238, 62, 20, 0.28) 0%, rgba(238, 62, 20, 0) 70%);
+          animation: decuiseHaloPulse 1.3s cubic-bezier(0.22, 1, 0.36, 1) 0.18s forwards;
           opacity: 0;
         }
-        .decuise-splash-cursive {
-          font-family: 'Dancing Script', 'Brush Script MT', cursive;
-          animation: decuiseCursiveWrite 1.25s cubic-bezier(0.37, 0, 0.25, 1) 0.45s forwards;
-          clip-path: inset(-16px 100% -16px -16px);
+        .ds-logo {
+          position: relative;
+          animation: decuiseLogoSpring 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
           opacity: 0;
         }
-        .decuise-splash-brand {
+        .ds-wordmark {
+          font-family: 'Great Vibes', 'Brush Script MT', cursive;
+          animation: decuiseInkWrite 1.35s cubic-bezier(0.37, 0, 0.22, 1) 0.42s forwards;
+          clip-path: inset(-24px 100% -24px -24px);
+          opacity: 0;
+        }
+        .ds-rule {
+          transform-origin: center;
+          animation: decuiseRuleDraw 0.45s cubic-bezier(0.22, 1, 0.36, 1) 1.55s forwards;
+          opacity: 0;
+        }
+        .ds-attribution {
           font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
-          animation: decuiseBrandIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) 1.35s forwards;
+          animation: decuiseAttributionIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) 1.5s forwards;
           opacity: 0;
         }
       `}</style>
 
-      {/* Top spacer for balanced vertical rhythm */}
-      <div className="h-4" />
+      {/* Row 1: Flexible top safe spacer (slightly shorter for optical centering) */}
+      <div className="w-full" />
 
-      {/* Center: circular logo + cursive writing animation */}
-      <div className="flex flex-col items-center gap-10">
-        <img
-          src="/decuise-logo.png"
-          alt="decuise"
-          className="decuise-splash-logo w-36 h-36 sm:w-40 sm:h-40 rounded-full object-cover shadow-sm"
-        />
+      {/* Row 2: Optically centered brand lockup (8pt grid spacing) */}
+      <div className="flex flex-col items-center -mt-6">
+        <div className="ds-logo-wrap">
+          <span className="ds-halo" aria-hidden="true" />
+          <img
+            src="/decuise-logo.png"
+            alt="decuise"
+            className="ds-logo w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover shadow-[0_10px_28px_rgba(238,62,20,0.22)]"
+          />
+        </div>
+
+        {/* 28px gap on 8pt/4pt optical grid */}
         <span
-          className="decuise-splash-cursive text-[58px] sm:text-[66px] leading-none font-semibold text-[#111111] tracking-wide px-3 py-1"
+          className="ds-wordmark mt-7 px-6 py-2 text-[62px] sm:text-[72px] leading-[1.08] font-normal text-[#141414] tracking-[0.01em] whitespace-nowrap"
           aria-label="decuise"
         >
           decuise
         </span>
+
+        {/* Delicate brand accent hairline */}
+        <span className="ds-rule mt-1 h-[2.5px] w-8 rounded-full bg-[#EE3E14]/85" aria-hidden="true" />
       </div>
 
-      {/* Bottom: from Black peak in Poppins */}
-      <div className="decuise-splash-brand flex flex-col items-center text-center leading-tight mb-6">
-        <span className="text-[22px] sm:text-[24px] font-normal text-[#111111]/85 tracking-wide">
+      {/* Row 3: Bottom-anchored attribution in Poppins (Meta/Instagram scale) */}
+      <div className="self-end ds-attribution flex flex-col items-center text-center gap-0.5">
+        <span className="text-[11px] sm:text-[12px] font-normal text-[#8E8E93] tracking-[0.14em] lowercase">
           from
         </span>
-        <span className="text-[30px] sm:text-[34px] font-medium text-[#111111] tracking-tight mt-0.5">
+        <span className="text-[17px] sm:text-[19px] font-semibold text-[#141414] tracking-[0.03em] leading-none">
           Black peak
         </span>
       </div>

@@ -71,8 +71,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!showNativeIntro) return;
-    const fadeTimer = setTimeout(() => setIntroFadingOut(true), 2300);
-    const hideTimer = setTimeout(() => setShowNativeIntro(false), 2750);
+    const fadeTimer = setTimeout(() => setIntroFadingOut(true), 2550);
+    const hideTimer = setTimeout(() => setShowNativeIntro(false), 3000);
     return () => {
       clearTimeout(fadeTimer);
       clearTimeout(hideTimer);
