@@ -31,8 +31,8 @@ impl AppType {
     pub fn channel_id(&self) -> &'static str {
         match self {
             AppType::Customer => "decuise_customer_orders",
-            AppType::Restaurant => "decuise_partner_orders",
-            AppType::Rider => "decuise_rider_dispatch",
+            AppType::Restaurant => "decuise_partner_orders_v2",
+            AppType::Rider => "decuise_rider_dispatch_v2",
         }
     }
 }

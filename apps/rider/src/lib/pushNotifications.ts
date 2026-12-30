@@ -19,7 +19,8 @@ export interface IncomingPushPayload {
 
 const APP_TYPE = 'rider' as const;
 const APP_VERSION = '1.0.0';
-const CHANNEL_ID = 'decuise_rider_dispatch';
+const CHANNEL_ID = 'decuise_rider_dispatch_v2';
+const DELIVERY_ACTION_TYPE_ID = 'RIDER_DELIVERY_OFFER';
 const TOKEN_KEY = 'decuise_rider_fcm_token';
 const DEVICE_ID_KEY = 'decuise_rider_device_id';
 const PERM_PROMPTED_KEY = 'decuise_rider_push_prompted';
@@ -105,14 +106,35 @@ async function ensureChannel(): Promise<void> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
   const channel: Channel = {
     id: CHANNEL_ID,
-    name: 'Delivery Requests',
-    description: 'Urgent alerts for new delivery offers, pickup instructions, and cancellations',
+    name: 'Delivery Requests (Alert Sound)',
+    description: 'Loud high-priority alert for new delivery offers with Accept/Reject actions',
     importance: 5,
     visibility: 1,
-    sound: 'default',
+    sound: 'order_alert',
     vibration: true,
+    lights: true,
   };
   await PushNotifications.createChannel(channel).catch(() => {});
+  await LocalNotifications.registerActionTypes({
+    types: [
+      {
+        id: DELIVERY_ACTION_TYPE_ID,
+        actions: [
+          {
+            id: 'ACCEPT_DELIVERY',
+            title: '✓ ACCEPT ORDER',
+            foreground: true,
+          },
+          {
+            id: 'REJECT_DELIVERY',
+            title: '✕ REJECT',
+            destructive: true,
+            foreground: false,
+          },
+        ],
+      },
+    ],
+  }).catch(() => {});
 }
 
 async function attachListeners(): Promise<void> {
@@ -131,14 +153,28 @@ async function attachListeners(): Promise<void> {
   await PushNotifications.addListener('pushNotificationReceived', (notification: PushNotificationSchema) => {
     const data = normalizeData(notification.data as Record<string, unknown> | undefined);
     const route = resolveRiderNotificationRoute(data);
+    const isOffer = (data.type || '').toUpperCase().includes('DELIVERY_ASSIGNED') && Boolean(data.order_id);
+    const offerTime = new Date().toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+    const orderNo = data.order_number ? `Order #${data.order_number}` : 'New Delivery';
     void LocalNotifications.schedule({
       notifications: [
         {
           id: Math.floor(Date.now() % 2147483000),
-          title: notification.title || 'Delivery Alert',
-          body: notification.body || '',
+          title: notification.title || 'New Delivery Offer!',
+          body: notification.body || `${orderNo} • Respond within 60s`,
+          largeBody: isOffer
+            ? `${orderNo}\nReceived at ${offerTime} • Respond within 60s\n\nTap ACCEPT ORDER to take this delivery or REJECT to skip.`
+            : notification.body || '',
+          summaryText: isOffer ? `Offer • ${offerTime}` : 'DECuise Rider',
+          actionTypeId: isOffer ? DELIVERY_ACTION_TYPE_ID : undefined,
           channelId: CHANNEL_ID,
-          sound: 'default',
+          sound: 'order_alert.mp3',
+          autoCancel: true,
           extra: { ...data, route },
         },
       ],
@@ -147,6 +183,18 @@ async function attachListeners(): Promise<void> {
 
   await LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
     const data = normalizeData(action.notification.extra as Record<string, unknown> | undefined);
+    const orderId = data.order_id;
+    if (action.actionId === 'ACCEPT_DELIVERY' && orderId) {
+      void apiClient
+        .post(`/api/v1/riders/deliveries/${orderId}/accept`, {})
+        .catch(() => {})
+        .finally(() => currentNavigateHandler?.('/'));
+      return;
+    }
+    if (action.actionId === 'REJECT_DELIVERY' && orderId) {
+      void apiClient.post(`/api/v1/riders/deliveries/${orderId}/reject`, {}).catch(() => {});
+      return;
+    }
     const route = resolveRiderNotificationRoute(data);
     currentNavigateHandler?.(route);
   });

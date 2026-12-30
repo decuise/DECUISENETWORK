@@ -19,7 +19,7 @@ export interface IncomingPushPayload {
 
 const APP_TYPE = 'restaurant' as const;
 const APP_VERSION = '1.0.0';
-const CHANNEL_ID = 'decuise_partner_orders';
+const CHANNEL_ID = 'decuise_partner_orders_v2';
 const TOKEN_KEY = 'decuise_partner_fcm_token';
 const DEVICE_ID_KEY = 'decuise_partner_device_id';
 const PERM_PROMPTED_KEY = 'decuise_partner_push_prompted';
@@ -108,12 +108,13 @@ async function ensureChannel(): Promise<void> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
   const channel: Channel = {
     id: CHANNEL_ID,
-    name: 'Incoming Orders',
-    description: 'High-priority alerts for new orders, cancellations, and rider updates',
+    name: 'New Orders (Alert Sound)',
+    description: 'Loud high-priority alert when a new order arrives, even when screen is off',
     importance: 5,
     visibility: 1,
-    sound: 'default',
+    sound: 'order_alert',
     vibration: true,
+    lights: true,
   };
   await PushNotifications.createChannel(channel).catch(() => {});
 }
@@ -140,8 +141,11 @@ async function attachListeners(): Promise<void> {
           id: Math.floor(Date.now() % 2147483000),
           title: notification.title || 'New Restaurant Alert',
           body: notification.body || '',
+          largeBody: `${notification.body || ''}\nTap to open Live Orders and accept right away.`.trim(),
+          summaryText: 'New Order Alert',
           channelId: CHANNEL_ID,
-          sound: 'default',
+          sound: 'order_alert.mp3',
+          autoCancel: true,
           extra: { ...data, route },
         },
       ],

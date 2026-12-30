@@ -163,7 +163,7 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: DECuise ${{ steps.ver.outputs.tag }}
-          body: ${{ github.event.inputs.notes || 'Includes Firebase Auth fix, Rider Android WebView KYC image fix, dynamic versionCode, and verified bundle integrity.' }}
+          body: ${{ github.event.inputs.notes || 'DECuise signed Android APK release (Customer, Partner, Rider).' }}
           files: |
             decuise-customer-v${{ steps.ver.outputs.version }}.apk
             decuise-partner-v${{ steps.ver.outputs.version }}.apk

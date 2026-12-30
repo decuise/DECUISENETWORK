@@ -1245,6 +1245,8 @@ export const PartnerMenuPage: React.FC = () => {
   const [itemName, setItemName] = useState('');
   const [itemPrice, setItemPrice] = useState('');
   const [itemCatName, setItemCatName] = useState<string>(PLATFORM_CATEGORIES[0]);
+  const [catDropdownOpen, setCatDropdownOpen] = useState(false);
+  const [catSearch, setCatSearch] = useState('');
   const [itemDesc, setItemDesc] = useState('');
   const [isVeg, setIsVeg] = useState(true);
   const [itemImageUrl, setItemImageUrl] = useState('');
@@ -1506,58 +1508,307 @@ export const PartnerMenuPage: React.FC = () => {
           )}
         </div>
 
-        <form onSubmit={addItem} className="bg-surface border border-brand-light rounded-xl p-gutter-lg flex flex-col gap-3">
-          <h2 className="font-headline text-headline-sm text-brand-dark">Add Menu Item</h2>
-          <select value={itemCatName} onChange={(e) => setItemCatName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md">
-            {allCategoryNames.map((name) => <option key={name} value={name}>{name}</option>)}
-          </select>
-          <div className="grid grid-cols-2 gap-2">
-            <input placeholder="Item Name" value={itemName} onChange={(e) => setItemName(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
-            <input type="number" step="0.01" placeholder="Price (₹ INR)" value={itemPrice} onChange={(e) => setItemPrice(e.target.value)} required className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
-          </div>
-          <input placeholder="Description" value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2 text-body-md" />
-          <label className="flex items-center gap-2 font-body text-body-sm">
-            <input type="checkbox" checked={isVeg} onChange={(e) => setIsVeg(e.target.checked)} />
-            Vegetarian Item
-          </label>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button type="submit" disabled={uploadingAddImg} className="px-5 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md disabled:opacity-60">
-              Add Menu Item
-            </button>
-
-            <div className="flex items-center gap-2.5">
-              {itemImageUrl && (
-                <div className="relative shrink-0">
-                  <img
-                    src={itemImageUrl}
-                    alt="Food preview"
-                    className="w-11 h-11 rounded-xl object-cover border border-brand-light"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => { setItemImageUrl(''); setAddImgNotice(''); }}
-                    aria-label="Remove image"
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-error text-white text-[12px] leading-none inline-flex items-center justify-center shadow"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-orange font-label text-label-sm text-brand-dark transition-colors">
-                <span className="material-symbols-outlined text-[18px] text-brand-orange">add_photo_alternate</span>
-                {uploadingAddImg ? 'Uploading...' : itemImageUrl ? 'Change Photo' : 'Upload Food Photo'}
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleAddImagePick}
-                  className="hidden"
-                />
-              </label>
+        <form
+          onSubmit={addItem}
+          className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm flex flex-col gap-2.5"
+        >
+          {/* Card Header */}
+          <div className="flex items-center gap-2.5 pb-2 border-b border-brand-light/70">
+            <span className="w-8 h-8 rounded-lg bg-brand-orange/10 text-brand-orange inline-flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]">restaurant_menu</span>
+            </span>
+            <div>
+              <h2 className="font-headline text-sm font-bold text-brand-dark leading-tight">
+                Add Menu Item
+              </h2>
+              <p className="text-[11px] text-muted-text leading-tight">
+                Add dish details and publish live to customers.
+              </p>
             </div>
           </div>
-          {addImgNotice && (
-            <p className="font-body text-[12px] text-muted-text">{addImgNotice}</p>
-          )}
+
+          {/* Custom Category Selector */}
+          <div className="relative flex flex-col gap-1">
+            <label className="font-label text-[11px] font-semibold text-brand-dark">
+              Category <span className="text-brand-orange">*</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setCatDropdownOpen((open) => !open)}
+              className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left bg-surface-subtle border transition-all ${
+                catDropdownOpen
+                  ? 'border-brand-orange ring-2 ring-brand-orange/15 bg-surface'
+                  : 'border-brand-light hover:border-brand-orange/60'
+              }`}
+              aria-haspopup="listbox"
+              aria-expanded={catDropdownOpen}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-md bg-brand-orange/12 text-brand-orange inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[14px]">category</span>
+                </span>
+                <span className="font-body text-xs font-semibold text-brand-dark truncate">
+                  {itemCatName || 'Select a category'}
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                {(() => {
+                  const activeCat = categories.find(
+                    (c) => c.name.trim().toLowerCase() === itemCatName.trim().toLowerCase()
+                  );
+                  const count = activeCat
+                    ? items.filter((i) => i.category_id === activeCat.id).length
+                    : 0;
+                  return (
+                    <span className="px-2 py-0.5 rounded-full bg-surface border border-brand-light text-[10px] font-label font-medium text-muted-text">
+                      {count} {count === 1 ? 'item' : 'items'}
+                    </span>
+                  );
+                })()}
+                <span
+                  className={`material-symbols-outlined text-[18px] text-muted-text transition-transform duration-200 ${
+                    catDropdownOpen ? 'rotate-180 text-brand-orange' : ''
+                  }`}
+                >
+                  expand_more
+                </span>
+              </span>
+            </button>
+
+            {catDropdownOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-20"
+                  onClick={() => {
+                    setCatDropdownOpen(false);
+                    setCatSearch('');
+                  }}
+                />
+                <div
+                  role="listbox"
+                  className="absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-2xl bg-surface border border-brand-light shadow-xl overflow-hidden"
+                >
+                  <div className="p-2 border-b border-brand-light/70 bg-surface-subtle/60">
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[16px] text-muted-text absolute left-2.5 top-1/2 -translate-y-1/2">
+                        search
+                      </span>
+                      <input
+                        type="text"
+                        value={catSearch}
+                        onChange={(e) => setCatSearch(e.target.value)}
+                        placeholder="Search categories..."
+                        autoFocus
+                        className="w-full rounded-lg bg-surface border border-brand-light pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto p-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1">
+                    {allCategoryNames
+                      .filter((n) => n.toLowerCase().includes(catSearch.trim().toLowerCase()))
+                      .map((name) => {
+                        const selected = name === itemCatName;
+                        const matchedCat = categories.find(
+                          (c) => c.name.trim().toLowerCase() === name.trim().toLowerCase()
+                        );
+                        const count = matchedCat
+                          ? items.filter((i) => i.category_id === matchedCat.id).length
+                          : 0;
+                        return (
+                          <button
+                            key={name}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onClick={() => {
+                              setItemCatName(name);
+                              setCatDropdownOpen(false);
+                              setCatSearch('');
+                            }}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-medium transition-colors ${
+                              selected
+                                ? 'bg-brand-orange/10 text-brand-orange border border-brand-orange/30 font-semibold'
+                                : 'text-brand-dark border border-transparent hover:bg-surface-subtle'
+                            }`}
+                          >
+                            <span className="truncate">{name}</span>
+                            <span className="flex items-center gap-1 shrink-0">
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                                  selected
+                                    ? 'bg-brand-orange/15 text-brand-orange'
+                                    : 'bg-surface-subtle text-muted-text'
+                                }`}
+                              >
+                                {count}
+                              </span>
+                              {selected && (
+                                <span className="material-symbols-outlined text-[15px] text-brand-orange">
+                                  check_circle
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    {allCategoryNames.filter((n) =>
+                      n.toLowerCase().includes(catSearch.trim().toLowerCase())
+                    ).length === 0 && (
+                      <p className="col-span-full text-center text-xs text-muted-text py-3">
+                        No matching categories found.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Item Name & Price */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="sm:col-span-2 flex flex-col gap-1">
+              <label className="font-label text-[11px] font-semibold text-brand-dark">
+                Item Name <span className="text-brand-orange">*</span>
+              </label>
+              <input
+                placeholder="e.g. Chicken Dum Biryani"
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-xs text-brand-dark placeholder:text-muted-text/70 focus:outline-none focus:border-brand-orange focus:bg-surface transition-colors"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="font-label text-[11px] font-semibold text-brand-dark">
+                Price (INR) <span className="text-brand-orange">*</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-muted-text">
+                  ₹
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  placeholder="250"
+                  value={itemPrice}
+                  onChange={(e) => setItemPrice(e.target.value)}
+                  required
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-7 pr-3 py-2 text-xs font-medium text-brand-dark placeholder:text-muted-text/70 focus:outline-none focus:border-brand-orange focus:bg-surface transition-colors"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Description */}
+          <div className="flex flex-col gap-1">
+            <label className="font-label text-[11px] font-semibold text-brand-dark">
+              Description <span className="text-muted-text font-normal">(optional)</span>
+            </label>
+            <input
+              placeholder="Portion size, spice level, key ingredients..."
+              value={itemDesc}
+              onChange={(e) => setItemDesc(e.target.value)}
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-xs text-brand-dark placeholder:text-muted-text/70 focus:outline-none focus:border-brand-orange focus:bg-surface transition-colors"
+            />
+          </div>
+
+          {/* Dietary Type + Photo Upload side-by-side */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+            <div className="flex flex-col gap-1">
+              <label className="font-label text-[11px] font-semibold text-brand-dark">
+                Food Type
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsVeg(true)}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-[11px] font-label font-semibold transition-all ${
+                    isVeg
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                      : 'bg-surface-subtle border-brand-light text-muted-text hover:text-brand-dark'
+                  }`}
+                >
+                  <span className="w-3 h-3 rounded-[2px] border border-emerald-600 inline-flex items-center justify-center">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                  </span>
+                  Veg
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsVeg(false)}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-[11px] font-label font-semibold transition-all ${
+                    !isVeg
+                      ? 'bg-red-50 border-red-500 text-red-700'
+                      : 'bg-surface-subtle border-brand-light text-muted-text hover:text-brand-dark'
+                  }`}
+                >
+                  <span className="w-3 h-3 rounded-[2px] border border-red-600 inline-flex items-center justify-center">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-600" />
+                  </span>
+                  Non-Veg
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="font-label text-[11px] font-semibold text-brand-dark">
+                Dish Photo
+              </label>
+              {itemImageUrl ? (
+                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-surface-subtle border border-brand-light h-[36px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img
+                      src={itemImageUrl}
+                      alt="Food preview"
+                      className="w-6 h-6 rounded-md object-cover border border-brand-light shrink-0"
+                    />
+                    <span className="text-[11px] font-semibold text-emerald-600 truncate">
+                      {addImgNotice || 'Ready'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <label className="cursor-pointer px-2 py-0.5 rounded-full bg-surface border border-brand-light hover:border-brand-orange text-[10px] font-label font-semibold text-brand-dark">
+                      Edit
+                      <input type="file" accept="image/*" onChange={handleAddImagePick} className="hidden" />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setItemImageUrl('');
+                        setAddImgNotice('');
+                      }}
+                      className="w-5 h-5 rounded-full bg-red-50 text-red-600 hover:bg-red-100 text-xs inline-flex items-center justify-center"
+                      aria-label="Remove photo"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <label className="cursor-pointer flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-brand-light bg-surface-subtle/60 hover:border-brand-orange hover:bg-brand-orange/5 text-[11px] font-label font-semibold text-brand-dark transition-all h-[36px]">
+                  <span className="material-symbols-outlined text-[16px] text-brand-orange">add_photo_alternate</span>
+                  <span className="truncate">{uploadingAddImg ? 'Uploading...' : 'Upload Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAddImagePick}
+                    className="hidden"
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* Submit CTA */}
+          <button
+            type="submit"
+            disabled={uploadingAddImg}
+            className="mt-0.5 w-full py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60 inline-flex items-center justify-center gap-1.5 transition-opacity"
+          >
+            <span className="material-symbols-outlined text-[16px]">add_circle</span>
+            {uploadingAddImg ? 'Uploading Photo...' : 'Add Menu Item'}
+          </button>
         </form>
       </div>
 

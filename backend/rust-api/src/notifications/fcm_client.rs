@@ -16,6 +16,18 @@ pub fn build_fcm_message(
     app_type: AppType,
     payload: &NotificationPayload,
 ) -> serde_json::Value {
+    let is_urgent_alert = matches!(app_type, AppType::Restaurant | AppType::Rider);
+    let sound = if is_urgent_alert { "order_alert" } else { "default" };
+    let mut android_notif = json!({
+        "channel_id": app_type.channel_id(),
+        "sound": sound,
+        "visibility": "PUBLIC",
+        "default_vibrate_timings": true,
+    });
+    if is_urgent_alert {
+        android_notif["notification_priority"] = json!("PRIORITY_MAX");
+        android_notif["notification_count"] = json!(1);
+    }
     json!({
         "message": {
             "token": fcm_token,
@@ -26,10 +38,7 @@ pub fn build_fcm_message(
             "data": payload.data,
             "android": {
                 "priority": "HIGH",
-                "notification": {
-                    "channel_id": app_type.channel_id(),
-                    "sound": "default",
-                }
+                "notification": android_notif,
             }
         }
     })
@@ -139,7 +148,8 @@ mod tests {
         };
         let payload = ev.build_payload("ntf_99");
         let msg = build_fcm_message("tok_abc", AppType::Rider, &payload);
-        assert_eq!(msg["message"]["android"]["notification"]["channel_id"], "decuise_rider_dispatch");
+        assert_eq!(msg["message"]["android"]["notification"]["channel_id"], "decuise_rider_dispatch_v2");
+        assert_eq!(msg["message"]["android"]["notification"]["sound"], "order_alert");
         assert_eq!(msg["message"]["data"]["route"], "/");
     }
 }
