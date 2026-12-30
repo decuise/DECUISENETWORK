@@ -58,36 +58,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(() => readStoredUser());
   const [loading, setLoading] = useState(true);
 
-  const loadRider = async () => {
+  useEffect(() => {
     setRiderToken(null);
-    try {
-      const token = firebaseService.isConfigured ? await firebaseService.getIdToken() : null;
-      if (!token) {
-        storeUser(null);
-        setUser(null);
+    if (!firebaseService.isConfigured) {
+      storeUser(null);
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const unsubscribe = firebaseService.onAuthChange(async (fbUser) => {
+      if (!fbUser) {
+        if (!cancelled) {
+          storeUser(null);
+          setUser(null);
+          setLoading(false);
+        }
         return;
       }
-      const res = await apiClient.get<User>('/api/v1/auth/me');
-      if (res.data?.role === 'RIDER') {
-        setUser(res.data);
-        storeUser(res.data);
-      } else {
-        await firebaseService.logout().catch(() => {});
-        storeUser(null);
-        setUser(null);
-      }
-    } catch (err) {
-      // Only clear stored session on real 401/403 auth errors, not temporary network blips
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (msg.includes('401') || msg.includes('403') || msg.includes('unauthorized') || msg.includes('invalid') || msg.includes('expired')) {
-        storeUser(null);
-        setUser(null);
-      }
-    }
-  };
 
-  useEffect(() => {
-    void loadRider().finally(() => setLoading(false));
+      try {
+        const res = await apiClient.get<User>('/api/v1/auth/me');
+        if (!cancelled) {
+          if (res.data?.role === 'RIDER') {
+            setUser(res.data);
+            storeUser(res.data);
+          } else {
+            await firebaseService.logout().catch(() => {});
+            storeUser(null);
+            setUser(null);
+          }
+        }
+      } catch (err) {
+        // Only clear stored session on real 401/403 auth errors, not temporary network blips
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (
+          !cancelled &&
+          (msg.includes('401') ||
+            msg.includes('403') ||
+            msg.includes('unauthorized') ||
+            msg.includes('invalid') ||
+            msg.includes('expired'))
+        ) {
+          storeUser(null);
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   const login = async (emailOrPhone: string, password: string) => {

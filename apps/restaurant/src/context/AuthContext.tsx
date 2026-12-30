@@ -3,6 +3,29 @@ import { User } from '@decuise/shared-types';
 import { apiClient, firebaseService, setPartnerToken } from '../lib/env';
 import { unregisterPartnerPushToken } from '../lib/pushNotifications';
 
+const PARTNER_USER_KEY = 'decuise_partner_user';
+
+function readStoredUser(): User | null {
+  try {
+    const raw = localStorage.getItem(PARTNER_USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeUser(u: User | null): void {
+  try {
+    if (u) {
+      localStorage.setItem(PARTNER_USER_KEY, JSON.stringify(u));
+    } else {
+      localStorage.removeItem(PARTNER_USER_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
@@ -13,32 +36,64 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(() => readStoredUser());
   const [loading, setLoading] = useState(true);
 
-  const loadPartner = async () => {
+  useEffect(() => {
     setPartnerToken(null);
-    try {
-      const token = firebaseService.isConfigured ? await firebaseService.getIdToken() : null;
-      if (!token) {
-        setUser(null);
+    if (!firebaseService.isConfigured) {
+      storeUser(null);
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const unsubscribe = firebaseService.onAuthChange(async (fbUser) => {
+      if (!fbUser) {
+        if (!cancelled) {
+          storeUser(null);
+          setUser(null);
+          setLoading(false);
+        }
         return;
       }
-      const res = await apiClient.get<User>('/api/v1/auth/me');
-      const u = res.data;
-      if (u && (u.role === 'RESTAURANT_OWNER' || u.role === 'RESTAURANT_STAFF')) {
-        setUser(u);
-      } else {
-        await firebaseService.logout().catch(() => {});
-        setUser(null);
-      }
-    } catch {
-      setUser(null);
-    }
-  };
 
-  useEffect(() => {
-    void loadPartner().finally(() => setLoading(false));
+      try {
+        const res = await apiClient.get<User>('/api/v1/auth/me');
+        const u = res.data;
+        if (!cancelled) {
+          if (u && (u.role === 'RESTAURANT_OWNER' || u.role === 'RESTAURANT_STAFF')) {
+            storeUser(u);
+            setUser(u);
+          } else {
+            await firebaseService.logout().catch(() => {});
+            storeUser(null);
+            setUser(null);
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (
+          !cancelled &&
+          (msg.includes('401') ||
+            msg.includes('403') ||
+            msg.includes('unauthorized') ||
+            msg.includes('invalid') ||
+            msg.includes('expired'))
+        ) {
+          storeUser(null);
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   const login = async (email: string, password: string) => {
@@ -49,11 +104,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const u = res.data;
       if (!u || (u.role !== 'RESTAURANT_OWNER' && u.role !== 'RESTAURANT_STAFF')) {
         await firebaseService.logout().catch(() => {});
+        storeUser(null);
         throw new Error('This account is not a DECuise Restaurant Partner account.');
       }
+      storeUser(u);
       setUser(u);
     } catch (err) {
       await firebaseService.logout().catch(() => {});
+      storeUser(null);
       throw err;
     }
   };
@@ -61,6 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     await unregisterPartnerPushToken();
     setPartnerToken(null);
+    storeUser(null);
     await apiClient.post('/api/v1/auth/logout-session', {}).catch(() => {});
     if (firebaseService.isConfigured) await firebaseService.logout();
     setUser(null);

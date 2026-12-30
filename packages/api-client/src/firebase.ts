@@ -15,6 +15,8 @@ import {
   confirmPasswordReset,
   signOut,
   onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
   User as FirebaseUser,
 } from 'firebase/auth';
 import { getStorage, FirebaseStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
@@ -39,6 +41,7 @@ export class DecuiseFirebaseService {
     if (this.isConfigured) {
       this.app = getApps().length > 0 ? getApps()[0] : initializeApp(config);
       this.auth = getAuth(this.app);
+      setPersistence(this.auth, browserLocalPersistence).catch(() => {});
       this.storage = getStorage(this.app);
     }
   }
