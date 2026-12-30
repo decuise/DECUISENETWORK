@@ -1,4 +1,4 @@
-﻿use crate::auth::{authenticate_request, verify_firebase_or_dev_token};
+use crate::auth::{authenticate_request, verify_firebase_or_dev_token};
 use crate::utils::{d1_int, get_d1, json_err, json_ok, new_id, now_utc, val_bool, val_str};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -177,9 +177,12 @@ pub async fn update_profile(mut req: Request, env: &Env) -> Result<Response> {
 #[derive(Deserialize)]
 pub struct CheckEmailReq {
     pub email: String,
+    pub expected_role: Option<String>,
 }
 
 /// Public check whether an email already exists in decuIse users table.
+/// When `expected_role` is supplied ("RIDER", "RESTAURANT", "CUSTOMER"), also returns
+/// `role_match` without leaking which other role owns the email.
 pub async fn check_email_exists(mut req: Request, env: &Env) -> Result<Response> {
     let body: CheckEmailReq = match req.json().await {
         Ok(b) => b,
@@ -191,11 +194,35 @@ pub async fn check_email_exists(mut req: Request, env: &Env) -> Result<Response>
     }
     let db = get_d1(env)?;
     let row = db
-        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+        .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 LIMIT 1")
         .bind(&[email.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
-    json_ok(serde_json::json!({ "exists": row.is_some(), "email": email }), 200)
+    let Some(r) = row else {
+        return json_ok(
+            serde_json::json!({ "exists": false, "email": email, "role_match": false }),
+            200,
+        );
+    };
+    let actual_role = val_str(r.get("role")).to_uppercase();
+    let role_match = match body
+        .expected_role
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .as_deref()
+    {
+        Some("RIDER") => actual_role == "RIDER",
+        Some("RESTAURANT") | Some("PARTNER") => {
+            actual_role == "RESTAURANT_OWNER" || actual_role == "RESTAURANT_STAFF"
+        }
+        Some("CUSTOMER") => actual_role == "CUSTOMER",
+        Some(other) if !other.is_empty() => actual_role == other,
+        _ => true,
+    };
+    json_ok(
+        serde_json::json!({ "exists": true, "email": email, "role_match": role_match }),
+        200,
+    )
 }
 
 #[derive(Deserialize)]

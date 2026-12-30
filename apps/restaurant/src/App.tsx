@@ -13,12 +13,14 @@ import {
   PartnerNotificationsPage,
   PartnerOperatingHoursPage,
   PartnerOrdersPage,
+  PartnerRegisterPage,
   PartnerSettingsPage,
   PartnerSupportPage,
 } from './pages/PartnerPages';
 import { PartnerLiveOrdersPage } from './pages/LiveOrdersPage';
 import { PartnerActiveRidersPage } from './pages/ActiveRidersPage';
 import { PartnerOfferZonePage } from './pages/OfferZonePage';
+import { PartnerAgreementPage } from './pages/PartnerAgreementPage';
 
 const ProtectedPartner: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
   const { user, loading } = useAuth();
@@ -33,6 +35,8 @@ export const App: React.FC = () => (
       <PushNotificationBridge />
       <Routes>
         <Route path="/login" element={<PartnerLoginPage />} />
+        <Route path="/register" element={<PartnerRegisterPage />} />
+        <Route path="/agreement" element={<PartnerAgreementPage />} />
         <Route path="/forgot-password" element={<PartnerForgotPasswordPage />} />
         <Route path="/" element={<ProtectedPartner title="Overview"><PartnerDashboardPage /></ProtectedPartner>} />
         <Route path="/live-orders" element={<ProtectedPartner title="Live Orders"><PartnerLiveOrdersPage /></ProtectedPartner>} />

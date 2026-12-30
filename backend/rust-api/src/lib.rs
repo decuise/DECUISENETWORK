@@ -30,6 +30,9 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/v1/auth/send-email-otp", |req, ctx| async move { routes::auth::send_email_otp(req, &ctx.env).await })
         .post_async("/api/v1/auth/verify-email-otp", |req, ctx| async move { routes::auth::verify_email_otp(req, &ctx.env).await })
         .post_async("/api/v1/auth/partner-login-code", |req, ctx| async move { routes::restaurants::partner_login_with_code(req, &ctx.env).await })
+        .post_async("/api/v1/auth/partner-register", |req, ctx| async move { routes::restaurants::partner_register_self(req, &ctx.env).await })
+        .post_async("/api/v1/partner/agreement/verify", |req, ctx| async move { routes::restaurants::verify_partner_agreement_credentials(req, &ctx.env).await })
+        .post_async("/api/v1/partner/agreement/accept", |req, ctx| async move { routes::restaurants::accept_partner_agreement(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-register", |req, ctx| async move { routes::riders::rider_register_self(req, &ctx.env).await })
         .post_async("/api/v1/auth/rider-login-code", |req, ctx| async move { routes::riders::rider_login_with_code(req, &ctx.env).await })
         .post_async("/api/v1/auth/logout-session", |_req, _ctx| async move {
@@ -170,6 +173,10 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/v1/admin/restaurants/:id/reset-code", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
             routes::admin::reset_restaurant_login_code(req, &ctx.env, id).await
+        })
+        .post_async("/api/v1/admin/restaurants/:id/send-agreement", |req, ctx| async move {
+            let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
+            routes::restaurants::send_restaurant_agreement_email(req, &ctx.env, id).await
         })
         .delete_async("/api/v1/admin/restaurants/:id", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();

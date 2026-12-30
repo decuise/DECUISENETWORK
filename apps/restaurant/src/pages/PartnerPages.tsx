@@ -11,21 +11,57 @@ import { uploadFoodImageToSupabase } from '../lib/supabaseImage';
 export const PartnerLoginPage: React.FC = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const [step, setStep] = useState<'email' | 'password'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showCreatePopup, setShowCreatePopup] = useState(false);
 
-  const submit = async (e: React.FormEvent) => {
+  const checkEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!isValidEmail(email)) return setError('Valid email required');
+    const normalized = email.trim().toLowerCase();
+    if (!isValidEmail(normalized)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiClient.post<{ exists: boolean; email: string; role_match?: boolean }>(
+        '/api/v1/auth/check-email',
+        { email: normalized, expected_role: 'RESTAURANT' }
+      );
+      setEmail(normalized);
+      if (!res.data?.exists) {
+        setShowCreatePopup(true);
+      } else if (res.data.role_match === false) {
+        setError('This email is already in use with another DECuise account. Please use a different email.');
+      } else {
+        setPassword('');
+        setStep('password');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify email. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!password.trim()) {
+      setError('Please enter your password.');
+      return;
+    }
     setLoading(true);
     try {
       await login(email, password);
       navigate('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      setError(err instanceof Error ? err.message : 'Invalid email or password.');
     } finally {
       setLoading(false);
     }
@@ -33,33 +69,534 @@ export const PartnerLoginPage: React.FC = () => {
 
   return (
     <div className="bg-surface-subtle text-on-surface font-body antialiased min-h-screen flex items-center justify-center p-gutter-md">
-      <main className="w-full max-w-md bg-surface border border-brand-light rounded-xl p-gutter-lg md:p-gutter-xl flex flex-col gap-gutter-lg">
+      <main className="w-full max-w-md bg-surface border border-brand-light rounded-2xl p-gutter-lg md:p-gutter-xl shadow-sm flex flex-col gap-5">
         <div className="flex items-center gap-gutter-sm">
           <img src="/decuise-logo.png" alt="decuIse" className="w-10 h-10 rounded-full object-cover shrink-0" />
           <span className="font-headline text-headline-sm text-brand-dark">decuIse</span>
           <span className="px-2 py-0.5 rounded-full bg-purple-tint text-on-purple-tint font-label text-label-sm">Partner</span>
         </div>
+
         <div>
-          <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-brand-dark">Partner Sign In</h1>
-          <p className="font-body text-body-md text-muted-text mt-1">Manage live orders, menu availability, and settlements.</p>
+          <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-brand-dark">
+            {step === 'email' ? 'Partner Sign In' : 'Enter Password'}
+          </h1>
+          <p className="font-body text-body-md text-muted-text mt-1">
+            {step === 'email'
+              ? 'Enter your restaurant email to continue.'
+              : 'Sign in to manage live orders, menu, and settlements.'}
+          </p>
         </div>
-        <form onSubmit={submit} className="flex flex-col gap-gutter-md">
-          <div>
-            <label className="block font-label text-label-md text-brand-dark mb-1.5">Restaurant Email</label>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md" />
-          </div>
-          <div>
-            <div className="flex justify-between mb-1.5">
-              <label className="font-label text-label-md text-brand-dark">Restaurant Login Code</label>
+
+        {step === 'email' ? (
+          <form onSubmit={checkEmail} className="flex flex-col gap-4">
+            <div>
+              <label className="block font-label text-label-md text-brand-dark mb-1.5">Email Address</label>
+              <input
+                type="email"
+                placeholder="partner@restaurant.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoFocus
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md focus:outline-none focus:border-brand-orange"
+              />
             </div>
-            <input type="password" placeholder="Enter your restaurant login code" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md font-mono" />
-          </div>
-          {error && <p className="font-body text-body-sm text-error">{error}</p>}
-          <button type="submit" disabled={loading} className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover disabled:opacity-50">
-            {loading ? 'Signing in...' : 'Sign In with Login Code'}
-          </button>
-        </form>
+            {error && (
+              <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 font-body text-xs font-semibold">
+                {error}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover disabled:opacity-50"
+            >
+              {loading ? 'Checking email...' : 'Continue'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={submitPassword} className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-surface-subtle border border-brand-light">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-[18px] text-emerald-600">check_circle</span>
+                <span className="text-xs font-semibold text-brand-dark truncate">{email}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('email');
+                  setPassword('');
+                  setError('');
+                }}
+                className="font-label text-xs font-semibold text-brand-orange hover:underline shrink-0"
+              >
+                Change
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-label text-label-md text-brand-dark mb-1.5">Password</label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  autoFocus
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 pr-11 text-body-md focus:outline-none focus:border-brand-orange"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  <span className="material-symbols-outlined text-[19px]">
+                    {showPassword ? 'visibility_off' : 'visibility'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 font-body text-xs font-semibold">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover disabled:opacity-50"
+            >
+              {loading ? 'Signing in...' : 'Sign In'}
+            </button>
+          </form>
+        )}
+
+        <div className="pt-2 border-t border-brand-light text-center text-xs text-muted-text">
+          New restaurant partner?{' '}
+          <Link
+            to={email.trim() ? `/register?email=${encodeURIComponent(email.trim().toLowerCase())}` : '/register'}
+            className="font-semibold text-brand-orange hover:underline"
+          >
+            Create account
+          </Link>
+        </div>
       </main>
+
+      {/* Account Not Found -> Create Account Popup */}
+      {showCreatePopup && (
+        <div
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setShowCreatePopup(false)}
+        >
+          <div
+            className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-full bg-orange-tint/60 text-brand-orange inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[22px]">storefront</span>
+              </span>
+              <div>
+                <h2 className="font-headline text-base font-bold text-brand-dark">Account Not Found</h2>
+                <p className="text-xs text-muted-text mt-1 leading-relaxed">
+                  No account exists for <strong className="text-brand-dark break-all">{email}</strong>.
+                  Do you want to create a new Restaurant Partner account?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowCreatePopup(false)}
+                className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreatePopup(false);
+                  navigate(`/register?email=${encodeURIComponent(email)}`);
+                }}
+                className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
+              >
+                Create Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const PartnerRegisterPage: React.FC = () => {
+  const navigate = useNavigate();
+  const initialEmail = new URLSearchParams(window.location.search).get('email') || '';
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState(initialEmail);
+  const [otp, setOtp] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [restaurantName, setRestaurantName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+  const [addressLine1, setAddressLine1] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [showMapPicker, setShowMapPicker] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [doneMsg, setDoneMsg] = useState('');
+
+  const sendOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (fullName.trim().length < 2) return setError('Please enter your full name.');
+    if (!isValidEmail(email)) return setError('Please enter a valid email address.');
+    setLoading(true);
+    try {
+      const check = await apiClient.post<{ exists: boolean }>('/api/v1/auth/check-email', {
+        email: email.trim().toLowerCase(),
+      });
+      if (check.data?.exists) {
+        setError('This email is already registered. Please sign in or use a different email.');
+        return;
+      }
+      await apiClient.post('/api/v1/auth/send-email-otp', {
+        email: email.trim().toLowerCase(),
+      });
+      setStep(2);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (otp.trim().length !== 6) return setError('Enter the 6-digit code sent to your email.');
+    setLoading(true);
+    try {
+      await apiClient.post('/api/v1/auth/verify-email-otp', {
+        email: email.trim().toLowerCase(),
+        code: otp.trim(),
+      });
+      setStep(3);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid or expired OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const savePasswordStep = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (password.trim().length < 6) return setError('Password must be at least 6 characters.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
+    setStep(4);
+  };
+
+  const submitRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (restaurantName.trim().length < 2) return setError('Please enter your restaurant name.');
+    setLoading(true);
+    try {
+      const res = await apiClient.post<{ message?: string }>('/api/v1/auth/partner-register', {
+        full_name: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        password: password.trim(),
+        restaurant_name: restaurantName.trim(),
+        phone: phone.trim(),
+        city: city.trim(),
+        address_line1: addressLine1.trim(),
+        latitude: latitude ? Number(latitude) : undefined,
+        longitude: longitude ? Number(longitude) : undefined,
+      });
+      setDoneMsg(
+        res.data?.message ||
+          'Your restaurant partner account has been submitted and is awaiting admin approval.'
+      );
+      setStep(5);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create partner account.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="bg-surface-subtle text-on-surface font-body antialiased min-h-screen flex items-center justify-center p-gutter-md">
+      <main className="w-full max-w-md bg-surface border border-brand-light rounded-2xl p-gutter-lg md:p-gutter-xl shadow-sm flex flex-col gap-5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-gutter-sm">
+            <img src="/decuise-logo.png" alt="decuIse" className="w-10 h-10 rounded-full object-cover shrink-0" />
+            <span className="font-headline text-headline-sm text-brand-dark">decuIse</span>
+            <span className="px-2 py-0.5 rounded-full bg-purple-tint text-on-purple-tint font-label text-label-sm">Partner</span>
+          </div>
+          {step < 5 && (
+            <Link to="/login" className="font-label text-xs font-semibold text-muted-text hover:text-brand-dark">
+              Sign In
+            </Link>
+          )}
+        </div>
+
+        {step >= 2 && step <= 4 && (
+          <div className="flex items-center gap-1.5">
+            {[
+              { n: 2, label: 'Verify' },
+              { n: 3, label: 'Password' },
+              { n: 4, label: 'Restaurant' },
+            ].map((s) => (
+              <div key={s.n} className="flex-1 flex flex-col gap-1">
+                <div className={`h-1.5 rounded-full ${step >= s.n ? 'bg-brand-orange' : 'bg-brand-light'}`} />
+                <span className={`text-[10px] font-label font-semibold ${step >= s.n ? 'text-brand-orange' : 'text-muted-text'}`}>
+                  {s.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {step === 1 && (
+          <form onSubmit={sendOtp} className="flex flex-col gap-4">
+            <div>
+              <h1 className="font-headline text-xl font-bold text-brand-dark">Create Partner Account</h1>
+              <p className="text-xs text-muted-text mt-1">Verify your email to register your restaurant on decuIse.</p>
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Owner / Manager Full Name *</label>
+              <input
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Ravi Kumar"
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Email Address *</label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="partner@restaurant.com"
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            {error && <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-xs font-semibold">{error}</p>}
+            <button type="submit" disabled={loading} className="w-full py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold disabled:opacity-50">
+              {loading ? 'Sending OTP...' : 'Send Email OTP →'}
+            </button>
+          </form>
+        )}
+
+        {step === 2 && (
+          <form onSubmit={verifyOtp} className="flex flex-col gap-4">
+            <div>
+              <h1 className="font-headline text-xl font-bold text-brand-dark">Verify Your Email</h1>
+              <p className="text-xs text-muted-text mt-1">Enter the 6-digit OTP sent to <strong className="text-brand-dark">{email}</strong>.</p>
+            </div>
+            <input
+              value={otp}
+              onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="000000"
+              maxLength={6}
+              inputMode="numeric"
+              required
+              autoFocus
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-3 text-center tracking-[0.4em] text-lg font-mono font-bold focus:outline-none focus:border-brand-orange"
+            />
+            {error && <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-xs font-semibold">{error}</p>}
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setStep(1)} className="px-4 py-3 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark">
+                ← Back
+              </button>
+              <button type="submit" disabled={loading} className="flex-1 py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold disabled:opacity-50">
+                {loading ? 'Verifying...' : 'Verify OTP'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {step === 3 && (
+          <form onSubmit={savePasswordStep} className="flex flex-col gap-4">
+            <div>
+              <h1 className="font-headline text-xl font-bold text-brand-dark">Set Your Password</h1>
+              <p className="text-xs text-muted-text mt-1">Create a secure password to sign in to your Partner dashboard.</p>
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Password *</label>
+              <div className="relative">
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  required
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 pr-11 text-sm focus:outline-none focus:border-brand-orange"
+                />
+                <button type="button" onClick={() => setShowPass((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text">
+                  <span className="material-symbols-outlined text-[18px]">{showPass ? 'visibility_off' : 'visibility'}</span>
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Confirm Password *</label>
+              <input
+                type={showPass ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter password"
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            {error && <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-xs font-semibold">{error}</p>}
+            <button type="submit" className="w-full py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold">
+              Continue →
+            </button>
+          </form>
+        )}
+
+        {step === 4 && (
+          <form onSubmit={submitRegistration} className="flex flex-col gap-3.5">
+            <div>
+              <h1 className="font-headline text-xl font-bold text-brand-dark">Restaurant Details</h1>
+              <p className="text-xs text-muted-text mt-1">Tell us about your restaurant to complete registration.</p>
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Restaurant Name *</label>
+              <input
+                value={restaurantName}
+                onChange={(e) => setRestaurantName(e.target.value)}
+                placeholder="e.g. Royal Biryani House"
+                required
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+            <div>
+              <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Contact Phone</label>
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="10-digit mobile number"
+                className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowMapPicker(true)}
+              className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-label font-semibold flex items-center justify-between gap-2 transition-colors ${
+                latitude && longitude
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-orange-tint/25 border-dashed border-brand-orange/60 text-brand-orange hover:bg-orange-tint/40'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px]">
+                  {latitude && longitude ? 'where_to_vote' : 'add_location_alt'}
+                </span>
+                <span>
+                  {latitude && longitude
+                    ? `Location pinned (${Number(latitude).toFixed(4)}, ${Number(longitude).toFixed(4)})`
+                    : 'Pin Restaurant on Map to Auto-Fill Address'}
+                </span>
+              </span>
+              <span className="underline text-[11px] shrink-0">
+                {latitude && longitude ? 'Change' : 'Open Map'}
+              </span>
+            </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-label text-xs font-semibold text-brand-dark mb-1">City</label>
+                <input
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Bhimavaram"
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+                />
+              </div>
+              <div>
+                <label className="block font-label text-xs font-semibold text-brand-dark mb-1">Address Line</label>
+                <input
+                  value={addressLine1}
+                  onChange={(e) => setAddressLine1(e.target.value)}
+                  placeholder="Street / Landmark"
+                  className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm focus:outline-none focus:border-brand-orange"
+                />
+              </div>
+            </div>
+            {error && <p className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-xs font-semibold">{error}</p>}
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={() => setStep(3)} className="px-4 py-3 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark">
+                ← Back
+              </button>
+              <button type="submit" disabled={loading} className="flex-1 py-3 rounded-full bg-brand-orange text-white font-label text-sm font-bold disabled:opacity-50">
+                {loading ? 'Submitting...' : 'Create Partner Account'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {step === 5 && (
+          <div className="text-center flex flex-col items-center gap-3 py-4">
+            <span className="w-14 h-14 rounded-full bg-emerald-50 text-emerald-600 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[32px]">check_circle</span>
+            </span>
+            <h1 className="font-headline text-xl font-bold text-brand-dark">Application Submitted!</h1>
+            <p className="text-xs text-muted-text leading-relaxed max-w-xs">{doneMsg}</p>
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="mt-2 px-6 py-2.5 rounded-full bg-brand-orange text-white font-label text-xs font-bold"
+            >
+              Back to Partner Sign In
+            </button>
+          </div>
+        )}
+      </main>
+
+      {showMapPicker && (
+        <PartnerMapPickerModal
+          initialLat={latitude}
+          initialLng={longitude}
+          onConfirm={(nextLat, nextLng, fullAddress) => {
+            setLatitude(nextLat);
+            setLongitude(nextLng);
+            const parts = fullAddress
+              .split(',')
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (parts.length > 0) {
+              setAddressLine1(parts.slice(0, 2).join(', '));
+              // Prefer town/city part (skip trailing country/postcode)
+              const nonCountry = parts.filter((p) => !/^india$/i.test(p) && !/^\d{5,6}$/.test(p));
+              const guessCity =
+                nonCountry.length >= 3
+                  ? nonCountry[nonCountry.length - 2]
+                  : nonCountry[nonCountry.length - 1];
+              if (guessCity && !city.trim()) setCity(guessCity);
+              else if (guessCity) setCity(guessCity);
+            }
+            setShowMapPicker(false);
+          }}
+          onClose={() => setShowMapPicker(false)}
+        />
+      )}
     </div>
   );
 };

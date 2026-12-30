@@ -22,6 +22,8 @@ export const RiderLoginPage: React.FC = () => {
   const { login, registerSelf } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [loginStep, setLoginStep] = useState<'email' | 'password'>('email');
+  const [showCreatePopup, setShowCreatePopup] = useState(false);
 
   // Shared / Login state
   const [fullName, setFullName] = useState('');
@@ -60,11 +62,45 @@ export const RiderLoginPage: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [resendCooldown]);
 
+  const handleCheckEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || !normalized.includes('@') || !normalized.includes('.')) {
+      return setError('Please enter a valid email address.');
+    }
+    setLoading(true);
+    try {
+      const res = await apiClient.post<{
+        exists: boolean;
+        email: string;
+        role_match?: boolean;
+      }>('/api/v1/auth/check-email', {
+        email: normalized,
+        expected_role: 'RIDER',
+      });
+      setEmail(normalized);
+      if (!res.data?.exists) {
+        setShowCreatePopup(true);
+      } else if (res.data.role_match === false) {
+        setError('This email is already in use with another DECuise account. Please use a different email.');
+      } else {
+        setPassword('');
+        setLoginStep('password');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify email. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
-    if (!email.trim()) return setError('Email address or phone number is required.');
+    if (!email.trim()) return setError('Email address is required.');
     if (!password.trim()) return setError('Password is required.');
     setLoading(true);
     try {
@@ -304,7 +340,7 @@ export const RiderLoginPage: React.FC = () => {
     <div className="bg-gradient-to-br from-orange-tint/60 via-surface-subtle to-surface min-h-screen flex items-center justify-center p-4 sm:p-6 font-body">
       <main
         className={`w-full ${
-          mode === 'register' && step === 5 ? 'max-w-xl' : 'max-w-md min-h-[540px]'
+          mode === 'register' && step === 5 ? 'max-w-xl' : 'max-w-md'
         } bg-surface border border-brand-light rounded-3xl shadow-2xl overflow-hidden flex flex-col transition-all`}
       >
         {/* Form Panel */}
@@ -330,108 +366,132 @@ export const RiderLoginPage: React.FC = () => {
           </div>
 
           <div className="p-6 sm:p-8 flex flex-col gap-5 flex-1 justify-start">
-            {/* Desktop Logo & Title (moved to right panel) */}
-            <div className="hidden lg:flex items-center gap-3 mb-1">
-              <div className="w-12 h-12 rounded-full bg-surface-subtle border border-brand-light p-1 shadow-sm shrink-0 flex items-center justify-center">
-                <img
-                  src="/decuise-logo.png"
-                  alt="decuIse"
-                  className="w-full h-full rounded-full object-cover"
-                />
+            {/* Desktop Logo & Title */}
+            <div className="hidden lg:flex items-center justify-between gap-3 mb-1">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-full bg-surface-subtle border border-brand-light p-1 shadow-sm shrink-0 flex items-center justify-center">
+                  <img
+                    src="/decuise-logo.png"
+                    alt="decuIse"
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                </div>
+                <div>
+                  <div className="font-headline text-xl font-bold text-brand-dark leading-tight">decuIse Rider</div>
+                  <div className="text-[11px] text-muted-text font-label uppercase tracking-wider">Delivery Partner</div>
+                </div>
               </div>
-              <div>
-                <div className="font-headline text-xl font-bold text-brand-dark leading-tight">decuIse Rider</div>
-                <div className="text-[11px] text-muted-text font-label uppercase tracking-wider">Delivery Partner</div>
-              </div>
-            </div>
-            {/* Mode Switch with smooth sliding pill */}
-            <div className="relative grid grid-cols-2 p-1 rounded-full bg-surface-subtle border border-brand-light">
-              <div
-                aria-hidden="true"
-                className={`absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-brand-orange shadow-sm transition-transform duration-500 ease-in-out ${
-                  mode === 'register' ? 'translate-x-full' : 'translate-x-0'
-                }`}
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                  setNotice('');
-                }}
-                className={`relative z-10 py-2.5 rounded-full font-label text-xs font-bold transition-colors duration-500 ${
-                  mode === 'login' ? 'text-white' : 'text-muted-text hover:text-brand-dark'
-                }`}
-              >
-                Rider Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                  setNotice('');
-                  if (step === 6) resetSignup();
-                }}
-                className={`relative z-10 py-2.5 rounded-full font-label text-xs font-bold transition-colors duration-500 ${
-                  mode === 'register' ? 'text-white' : 'text-muted-text hover:text-brand-dark'
-                }`}
-              >
-                Join as Rider
-              </button>
+              {mode === 'register' && step < 6 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setLoginStep('email');
+                    setError('');
+                    setNotice('');
+                  }}
+                  className="font-label text-xs font-semibold text-muted-text hover:text-brand-orange"
+                >
+                  ← Sign In
+                </button>
+              )}
             </div>
 
-            {/* ================= SIGN IN MODE ================= */}
-            {mode === 'login' && (
-              <form key="rider-login-panel" onSubmit={handleLogin} className="rider-auth-fade flex flex-col gap-4">
+            {/* ================= EMAIL-FIRST SIGN IN MODE ================= */}
+            {mode === 'login' && loginStep === 'email' && (
+              <form key="rider-email-step" onSubmit={handleCheckEmail} className="rider-auth-fade flex flex-col gap-4">
                 <div>
-                  <h1 className="font-headline text-2xl font-bold text-brand-dark">Welcome Back</h1>
+                  <h1 className="font-headline text-2xl font-bold text-brand-dark">Rider Sign In</h1>
                   <p className="text-xs text-muted-text mt-1">
-                    Sign in with your registered email address and password.
+                    Enter your email address to continue.
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-3.5">
-                  <div>
-                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">
-                      Email Address (or Mobile)
-                    </label>
-                    <div className="relative">
-                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">mail</span>
-                      <input
-                        type="text"
-                        placeholder="you@example.com"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        required
-                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
-                      />
-                    </div>
+                <div>
+                  <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">
+                    Email Address
+                  </label>
+                  <div className="relative">
+                    <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">mail</span>
+                    <input
+                      type="email"
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                      autoFocus
+                      className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
+                    />
                   </div>
-                  <div>
-                    <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Password</label>
-                    <div className="relative">
-                      <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">lock</span>
-                      <input
-                        type={showCode ? 'text' : 'password'}
-                        placeholder="Enter your password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        minLength={4}
-                        required
-                        className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-10 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowCode((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
-                        aria-label={showCode ? 'Hide password' : 'Show password'}
-                      >
-                        <span className="material-symbols-outlined text-[18px]">
-                          {showCode ? 'visibility_off' : 'visibility'}
-                        </span>
-                      </button>
-                    </div>
+                </div>
+
+                {error && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-label">
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-60"
+                >
+                  {loading ? 'Checking email...' : 'Continue'}
+                </button>
+              </form>
+            )}
+
+            {mode === 'login' && loginStep === 'password' && (
+              <form key="rider-password-step" onSubmit={handleLogin} className="rider-auth-fade flex flex-col gap-4">
+                <div>
+                  <h1 className="font-headline text-2xl font-bold text-brand-dark">Enter Password</h1>
+                  <p className="text-xs text-muted-text mt-1">
+                    Sign in to access your delivery dashboard.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-surface-subtle border border-brand-light">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="material-symbols-outlined text-[18px] text-emerald-600">check_circle</span>
+                    <span className="text-xs font-semibold text-brand-dark truncate">{email}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginStep('email');
+                      setPassword('');
+                      setError('');
+                    }}
+                    className="font-label text-xs font-semibold text-brand-orange hover:underline shrink-0"
+                  >
+                    Change
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block font-label text-xs font-semibold text-brand-dark mb-1.5">Password</label>
+                  <div className="relative">
+                    <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2">lock</span>
+                    <input
+                      type={showCode ? 'text' : 'password'}
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={4}
+                      required
+                      autoFocus
+                      className="w-full rounded-xl bg-surface-subtle border border-brand-light pl-10 pr-10 py-2.5 text-sm text-brand-dark focus:outline-none focus:bg-white focus:border-brand-orange focus:ring-2 focus:ring-brand-orange/15 transition"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCode((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                      aria-label={showCode ? 'Hide password' : 'Show password'}
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        {showCode ? 'visibility_off' : 'visibility'}
+                      </span>
+                    </button>
                   </div>
                 </div>
 
@@ -451,9 +511,55 @@ export const RiderLoginPage: React.FC = () => {
                   disabled={loading}
                   className="w-full py-3.5 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-60"
                 >
-                  {loading ? 'Signing in...' : 'Sign In to Rider Portal'}
+                  {loading ? 'Signing in...' : 'Sign In'}
                 </button>
               </form>
+            )}
+
+            {/* Account Not Found -> Create Rider Account Popup */}
+            {showCreatePopup && (
+              <div
+                className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+                onClick={() => setShowCreatePopup(false)}
+              >
+                <div
+                  className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="w-10 h-10 rounded-full bg-orange-tint/60 text-brand-orange inline-flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[22px]">two_wheeler</span>
+                    </span>
+                    <div>
+                      <h2 className="font-headline text-base font-bold text-brand-dark">Account Not Found</h2>
+                      <p className="text-xs text-muted-text mt-1 leading-relaxed">
+                        No rider account exists for <strong className="text-brand-dark break-all">{email}</strong>.
+                        Do you want to create a new Rider account?
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCreatePopup(false)}
+                      className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCreatePopup(false);
+                        resetSignup();
+                        setMode('register');
+                      }}
+                      className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
+                    >
+                      Create Account
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
 
             {/* ================= 4-STEP RIDER SIGNUP MODE ================= */}

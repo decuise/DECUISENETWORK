@@ -947,6 +947,508 @@ pub async fn partner_login_with_code(mut req: Request, env: &Env) -> Result<Resp
     Ok(resp)
 }
 
+#[derive(Deserialize)]
+pub struct PartnerRegisterSelfReq {
+    pub full_name: String,
+    pub email: String,
+    pub password: String,
+    pub restaurant_name: String,
+    pub phone: Option<String>,
+    pub city: Option<String>,
+    pub address_line1: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Response> {
+    let body: PartnerRegisterSelfReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid registration payload"),
+    };
+
+    let full_name = body.full_name.trim().to_string();
+    let email = body.email.trim().to_lowercase();
+    let password = body.password.trim().to_string();
+    let restaurant_name = body.restaurant_name.trim().to_string();
+    let phone = body.phone.unwrap_or_default().trim().to_string();
+    let city = body.city.unwrap_or_default().trim().to_string();
+    let address_line1 = body.address_line1.unwrap_or_default().trim().to_string();
+
+    if full_name.len() < 2 {
+        return json_err(400, "VALIDATION_ERROR", "Partner full name is required.");
+    }
+    if !email.contains('@') || !email.contains('.') {
+        return json_err(400, "VALIDATION_ERROR", "A valid email address is required.");
+    }
+    if password.len() < 6 {
+        return json_err(400, "VALIDATION_ERROR", "Password must be at least 6 characters.");
+    }
+    if restaurant_name.len() < 2 {
+        return json_err(400, "VALIDATION_ERROR", "Restaurant name is required.");
+    }
+
+    let db = get_d1(env)?;
+
+    // Require proof that this email was verified via OTP within the last 30 minutes
+    let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(30))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let verified_otp = db
+        .prepare(
+            "SELECT id FROM email_otps
+             WHERE LOWER(email) = ?1 AND consumed_at IS NOT NULL AND consumed_at >= ?2
+             ORDER BY consumed_at DESC LIMIT 1",
+        )
+        .bind(&[email.clone().into(), cutoff.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    if verified_otp.is_none() {
+        return json_err(
+            403,
+            "EMAIL_NOT_VERIFIED",
+            "Please verify your email address with OTP before creating your account.",
+        );
+    }
+
+    // Strict one-email = one-dashboard policy
+    let existing = db
+        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 LIMIT 1")
+        .bind(&[email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    if existing.is_some() {
+        return json_err(
+            409,
+            "EMAIL_EXISTS",
+            "This email address is already registered with another DECuise account.",
+        );
+    }
+
+    let rest_id = new_id("rest");
+    let user_id = new_id("usr");
+    let ru_id = new_id("ru");
+    let firebase_uid = format!("partner-{}", uuid::Uuid::new_v4().simple());
+    let slug_base: String = restaurant_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = format!(
+        "{}-{}",
+        slug_base.trim_matches('-'),
+        &rest_id[rest_id.len().saturating_sub(5)..]
+    );
+    let now = now_utc();
+    let password_hash = hash_partner_secret_salted(&password);
+
+    db.prepare(
+        "INSERT INTO restaurants (
+            id, name, slug, description, cuisine_types_json, phone, email,
+            address_line1, city, state, postal_code, latitude, longitude, is_open, is_delivery_enabled,
+            status, approval_status, agreement_status, commission_tier, commission_bps,
+            created_at, updated_at
+        ) VALUES (?1, ?2, ?3, '', '[]', ?4, ?5, ?6, ?7, '', '', ?8, ?9, 0, 1, 'PENDING', 'PENDING', 'NOT_APPROVED', 'ZERO_TIER', 0, ?10, ?10)",
+    )
+    .bind(&[
+        rest_id.clone().into(),
+        restaurant_name.into(),
+        slug.into(),
+        phone.clone().into(),
+        email.clone().into(),
+        address_line1.into(),
+        city.into(),
+        body.latitude.map(Into::into).unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+        body.longitude.map(Into::into).unwrap_or(worker::wasm_bindgen::JsValue::NULL),
+        now.clone().into(),
+    ])?
+    .run()
+    .await?;
+
+    db.prepare(
+        "INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'RESTAURANT_OWNER', 'PENDING', 1, ?6, ?6)",
+    )
+    .bind(&[
+        user_id.clone().into(),
+        firebase_uid.into(),
+        email.into(),
+        phone.into(),
+        full_name.into(),
+        now.into(),
+    ])?
+    .run()
+    .await?;
+
+    db.prepare(
+        "INSERT INTO restaurant_users (id, restaurant_id, user_id, role, is_active, login_code_hash, login_code)
+         VALUES (?1, ?2, ?3, 'OWNER', 0, ?4, NULL)",
+    )
+    .bind(&[ru_id.into(), rest_id.clone().into(), user_id.into(), password_hash.into()])?
+    .run()
+    .await?;
+
+    json_ok(
+        serde_json::json!({
+            "restaurant_id": rest_id,
+            "approval_status": "PENDING",
+            "agreement_status": "NOT_APPROVED",
+            "message": "Your restaurant partner account has been submitted. Admin approval is required before signing in."
+        }),
+        201,
+    )
+}
+
+fn agreement_secret(env: &Env) -> String {
+    env.var("PARTNER_SESSION_SECRET")
+        .or_else(|_| env.secret("PARTNER_SESSION_SECRET"))
+        .map(|v| v.to_string())
+        .unwrap_or_else(|_| "dev-only-PARTNER_SESSION_SECRET".to_string())
+}
+
+fn sign_agreement_token(rest_id: &str, email: &str, env: &Env) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let exp = (js_sys::Date::now() / 1000.0) as i64 + 7 * 24 * 3600;
+    let payload = format!("agreement:{rest_id}:{}:{exp}", email.trim().to_lowercase());
+    let secret = agreement_secret(env);
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(payload.as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    format!("{exp}.{sig}")
+}
+
+fn verify_agreement_token(rest_id: &str, email: &str, token: &str, env: &Env) -> bool {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let Some((exp_str, sig_hex)) = token.trim().split_once('.') else {
+        return false;
+    };
+    let Ok(exp) = exp_str.parse::<i64>() else {
+        return false;
+    };
+    let now = (js_sys::Date::now() / 1000.0) as i64;
+    if exp < now {
+        return false;
+    }
+    let Ok(sig_bytes) = hex::decode(sig_hex) else {
+        return false;
+    };
+    let payload = format!("agreement:{rest_id}:{}:{exp}", email.trim().to_lowercase());
+    let secret = agreement_secret(env);
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&sig_bytes).is_ok()
+}
+
+/// Admin endpoint: sends the official DECuise Restaurant Partner Agreement email via Resend.
+pub async fn send_restaurant_agreement_email(req: Request, env: &Env, rest_id: &str) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if !user.role.is_admin() {
+        return json_err(403, "FORBIDDEN", "Admin permission required");
+    }
+
+    let db = get_d1(env)?;
+    let row = db
+        .prepare(
+            "SELECT r.id, r.name, r.email as rest_email, r.address_line1, r.city,
+                    u.email as partner_email, u.full_name as partner_name
+             FROM restaurants r
+             LEFT JOIN restaurant_users ru ON ru.restaurant_id = r.id AND ru.role = 'OWNER'
+             LEFT JOIN users u ON u.id = ru.user_id
+             WHERE r.id = ?1 LIMIT 1",
+        )
+        .bind(&[rest_id.into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(r) = row else {
+        return json_err(404, "NOT_FOUND", "Restaurant not found");
+    };
+
+    let rest_name = val_str(r.get("name"));
+    let partner_name = {
+        let p = val_str(r.get("partner_name"));
+        if p.is_empty() { "Partner".to_string() } else { p }
+    };
+    let email = {
+        let pe = val_str(r.get("partner_email"));
+        if pe.is_empty() { val_str(r.get("rest_email")) } else { pe }
+    }
+    .trim()
+    .to_lowercase();
+    if email.is_empty() || !email.contains('@') {
+        return json_err(400, "VALIDATION_ERROR", "Restaurant partner email is missing or invalid.");
+    }
+
+    let token = sign_agreement_token(rest_id, &email, env);
+    let agreement_url = format!(
+        "https://partner.decuise.in/agreement?rest={}&token={}",
+        rest_id, token
+    );
+
+    let api_key = match env.secret("RESEND_API_KEY").or_else(|_| env.var("RESEND_API_KEY")) {
+        Ok(v) if !v.to_string().trim().is_empty() => v.to_string().trim().to_string(),
+        _ => return json_err(500, "SERVER_CONFIG_ERROR", "RESEND_API_KEY is not configured."),
+    };
+    let from_email = env
+        .var("RESEND_FROM_EMAIL")
+        .map(|v| v.to_string())
+        .unwrap_or_else(|_| "decuIse <no-reply@decuise.in>".to_string());
+
+    let text_body = format!(
+        "Hi {partner_name},\n\nPlease review and sign the DECuise Restaurant Partner Agreement for \"{rest_name}\".\n\nOpen the agreement link below:\n{agreement_url}\n\nYou will be asked to verify your partner email & password, confirm your restaurant name and address, and accept the agreement.\n\nThis link expires in 7 days.\n\n— decuIse Team"
+    );
+
+    let html_body = format!(
+        "<div style=\"font-family:'Helvetica Neue',Arial,sans-serif;max-width:520px;margin:0 auto;padding:28px 24px;background:#ffffff;border:1px solid #E8E6E1;border-radius:16px;\">\
+          <div style=\"margin-bottom:16px;\">\
+            <span style=\"font-size:22px;font-weight:700;color:#D95326;letter-spacing:-0.5px;\">decuIse</span>\
+            <span style=\"margin-left:8px;font-size:11px;font-weight:700;color:#5B21B6;background:#EDE9FE;padding:3px 10px;border-radius:999px;\">Partner</span>\
+          </div>\
+          <h2 style=\"color:#24231F;font-size:20px;margin:0 0 10px;\">Partner Agreement Ready to Sign</h2>\
+          <p style=\"color:#6E6B5E;font-size:14px;line-height:1.55;margin:0 0 16px;\">Hi {partner_name}, your restaurant <strong>{rest_name}</strong> is ready for onboarding. Please review and accept the official DECuise Restaurant Partner Agreement to activate your store:</p>\
+          <div style=\"text-align:center;margin:24px 0;\">\
+            <a href=\"{agreement_url}\" style=\"display:inline-block;background:#D95326;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 28px;border-radius:999px;\">Open &amp; Sign Agreement</a>\
+          </div>\
+          <p style=\"color:#6E6B5E;font-size:12px;line-height:1.5;margin:0 0 8px;\">When you open the link, you will:</p>\
+          <ol style=\"color:#6E6B5E;font-size:12px;line-height:1.6;margin:0 0 18px;padding-left:18px;\">\
+            <li>Sign in with your partner email &amp; password</li>\
+            <li>Confirm your restaurant name and address</li>\
+            <li>Review &amp; accept the DECuise Partner Agreement</li>\
+          </ol>\
+          <p style=\"color:#8F8C7E;font-size:11px;margin:0;\">This link expires in <strong>7 days</strong>. If you did not expect this email, you can ignore it.</p>\
+        </div>"
+    );
+
+    let payload = serde_json::json!({
+        "from": from_email,
+        "to": [email],
+        "subject": format!("DECuise Partner Agreement — {rest_name}"),
+        "text": text_body,
+        "html": html_body
+    });
+
+    let headers = Headers::new();
+    let _ = headers.set("Authorization", &format!("Bearer {api_key}"));
+    let _ = headers.set("Content-Type", "application/json");
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post);
+    init.with_headers(headers);
+    init.with_body(Some(payload.to_string().into()));
+
+    let resend_req = Request::new_with_init("https://api.resend.com/emails", &init)?;
+    let mut resend_resp = Fetch::Request(resend_req).send().await?;
+    if resend_resp.status_code() >= 400 {
+        let err_text = resend_resp.text().await.unwrap_or_default();
+        console_error!("Resend agreement send failed ({}): {}", resend_resp.status_code(), err_text);
+        return json_err(502, "EMAIL_SEND_FAILED", "Failed to send agreement email. Please check Resend configuration.");
+    }
+
+    let audit_id = new_id("aud");
+    let now = now_utc();
+    let _ = db
+        .prepare("INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, created_at) VALUES (?1, ?2, ?3, 'SEND_RESTAURANT_AGREEMENT', 'RESTAURANT', ?4, ?5, ?6)")
+        .bind(&[
+            audit_id.into(),
+            user.id.into(),
+            user.role.as_str().into(),
+            rest_id.into(),
+            serde_json::json!({ "email": email, "restaurant_name": rest_name }).to_string().into(),
+            now.into(),
+        ])?
+        .run()
+        .await;
+
+    json_ok(
+        serde_json::json!({
+            "sent": true,
+            "email": email,
+            "restaurant_name": rest_name,
+            "agreement_url": agreement_url
+        }),
+        200,
+    )
+}
+
+#[derive(Deserialize)]
+pub struct VerifyAgreementReq {
+    pub restaurant_id: String,
+    pub token: String,
+    pub email: String,
+    pub password: String,
+}
+
+/// Public partner agreement step 1: verifies email, password, and signed link token
+/// (allowed even when the restaurant is still PENDING / NOT_APPROVED).
+pub async fn verify_partner_agreement_credentials(mut req: Request, env: &Env) -> Result<Response> {
+    let body: VerifyAgreementReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid verification payload"),
+    };
+    let rest_id = body.restaurant_id.trim();
+    let email = body.email.trim().to_lowercase();
+    let password = body.password.trim();
+    if rest_id.is_empty() || email.is_empty() || password.is_empty() {
+        return json_err(400, "VALIDATION_ERROR", "Email and password are required.");
+    }
+    if !verify_agreement_token(rest_id, &email, &body.token, env) {
+        return json_err(403, "INVALID_OR_EXPIRED_LINK", "This agreement link is invalid or has expired. Ask Admin to resend it.");
+    }
+
+    let db = get_d1(env)?;
+    let row = db
+        .prepare(
+            "SELECT r.id, r.name, r.address_line1, r.city, r.agreement_status, r.status,
+                    u.full_name as partner_name, u.email as partner_email, ru.login_code_hash
+             FROM restaurants r
+             JOIN restaurant_users ru ON ru.restaurant_id = r.id
+             JOIN users u ON u.id = ru.user_id
+             WHERE r.id = ?1 AND LOWER(u.email) = ?2 LIMIT 1",
+        )
+        .bind(&[rest_id.into(), email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(r) = row else {
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password for this restaurant.");
+    };
+
+    let stored_hash = val_str(r.get("login_code_hash"));
+    let (valid, _) = verify_partner_secret(password, &stored_hash);
+    if !valid {
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    }
+
+    json_ok(
+        serde_json::json!({
+            "verified": true,
+            "restaurant_id": val_str(r.get("id")),
+            "name": val_str(r.get("name")),
+            "address_line1": val_str(r.get("address_line1")),
+            "city": val_str(r.get("city")),
+            "partner_name": val_str(r.get("partner_name")),
+            "email": val_str(r.get("partner_email")),
+            "agreement_status": val_str(r.get("agreement_status")),
+            "status": val_str(r.get("status")),
+        }),
+        200,
+    )
+}
+
+#[derive(Deserialize)]
+pub struct AcceptAgreementReq {
+    pub restaurant_id: String,
+    pub token: String,
+    pub email: String,
+    pub password: String,
+    pub name: String,
+    pub address_line1: String,
+    pub city: Option<String>,
+}
+
+/// Public partner agreement final step: confirms restaurant name/address, marks agreement APPROVED,
+/// and activates the partner & restaurant account.
+pub async fn accept_partner_agreement(mut req: Request, env: &Env) -> Result<Response> {
+    let body: AcceptAgreementReq = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid agreement acceptance payload"),
+    };
+    let rest_id = body.restaurant_id.trim();
+    let email = body.email.trim().to_lowercase();
+    let password = body.password.trim();
+    let confirmed_name = body.name.trim();
+    let confirmed_addr = body.address_line1.trim();
+    let confirmed_city = body.city.unwrap_or_default().trim().to_string();
+
+    if confirmed_name.len() < 2 || confirmed_addr.len() < 2 {
+        return json_err(400, "VALIDATION_ERROR", "Restaurant name and address are required.");
+    }
+    if !verify_agreement_token(rest_id, &email, &body.token, env) {
+        return json_err(403, "INVALID_OR_EXPIRED_LINK", "This agreement link is invalid or has expired.");
+    }
+
+    let db = get_d1(env)?;
+    let row = db
+        .prepare(
+            "SELECT r.id, u.id as user_id, u.full_name, ru.id as ru_id, ru.login_code_hash
+             FROM restaurants r
+             JOIN restaurant_users ru ON ru.restaurant_id = r.id
+             JOIN users u ON u.id = ru.user_id
+             WHERE r.id = ?1 AND LOWER(u.email) = ?2 LIMIT 1",
+        )
+        .bind(&[rest_id.into(), email.clone().into()])?
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await?;
+    let Some(r) = row else {
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    };
+
+    let stored_hash = val_str(r.get("login_code_hash"));
+    let (valid, _) = verify_partner_secret(password, &stored_hash);
+    if !valid {
+        return json_err(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    }
+
+    let user_id = val_str(r.get("user_id"));
+    let ru_id = val_str(r.get("ru_id"));
+    let now = now_utc();
+
+    db.prepare(
+        "UPDATE restaurants
+         SET name = ?1, address_line1 = ?2, city = COALESCE(NULLIF(?3, ''), city),
+             agreement_status = 'APPROVED', approval_status = 'APPROVED', status = 'ACTIVE', is_open = 1,
+             updated_at = ?4
+         WHERE id = ?5",
+    )
+    .bind(&[
+        confirmed_name.into(),
+        confirmed_addr.into(),
+        confirmed_city.into(),
+        now.clone().into(),
+        rest_id.into(),
+    ])?
+    .run()
+    .await?;
+
+    db.prepare("UPDATE users SET status = 'ACTIVE', updated_at = ?1 WHERE id = ?2")
+        .bind(&[now.clone().into(), user_id.clone().into()])?
+        .run()
+        .await?;
+
+    db.prepare("UPDATE restaurant_users SET is_active = 1 WHERE id = ?1")
+        .bind(&[ru_id.into()])?
+        .run()
+        .await?;
+
+    let audit_id = new_id("aud");
+    let _ = db
+        .prepare("INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, created_at) VALUES (?1, ?2, 'RESTAURANT_OWNER', 'PARTNER_SIGNED_AGREEMENT', 'RESTAURANT', ?3, ?4, ?5)")
+        .bind(&[
+            audit_id.into(),
+            user_id.into(),
+            rest_id.into(),
+            serde_json::json!({ "name": confirmed_name, "address_line1": confirmed_addr, "email": email }).to_string().into(),
+            now.into(),
+        ])?
+        .run()
+        .await;
+
+    json_ok(
+        serde_json::json!({
+            "accepted": true,
+            "agreement_status": "APPROVED",
+            "status": "ACTIVE",
+            "message": "Agreement signed and restaurant activated! You can now sign in to your Partner Dashboard."
+        }),
+        200,
+    )
+}
+
 pub async fn partner_settlements(req: Request, env: &Env) -> Result<Response> {
     let user = match authenticate_request(&req, env).await {
         Ok(u) => u,

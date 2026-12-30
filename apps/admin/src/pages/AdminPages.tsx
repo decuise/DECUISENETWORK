@@ -390,26 +390,60 @@ export const AdminDashboardPage: React.FC = () => {
 
 export const AdminRestaurantsPage: React.FC = () => {
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [restTab, setRestTab] = useState<'ACTIVE' | 'APPLICATIONS'>('ACTIVE');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'APPROVED' | 'NOT_APPROVED' | 'SUSPENDED'>('ALL');
+  const [selectedRest, setSelectedRest] = useState<Restaurant | null>(null);
   const [name, setName] = useState('');
   const [partnerName, setPartnerName] = useState('');
   const [email, setEmail] = useState('');
   const [loginCode, setLoginCode] = useState('');
   const [agreementStatus, setAgreementStatus] = useState<'APPROVED' | 'NOT_APPROVED'>('APPROVED');
+  const [creating, setCreating] = useState(false);
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const [tableMsg, setTableMsg] = useState('');
   const [tableErr, setTableErr] = useState('');
   const [revealedCodes, setRevealedCodes] = useState<Record<string, boolean>>({});
-  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
+  const [resetTarget, setResetTarget] = useState<Restaurant | null>(null);
   const [resetCodeValue, setResetCodeValue] = useState('');
-  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Restaurant | null>(null);
+  const [viewAgreementRest, setViewAgreementRest] = useState<Restaurant | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sendingAgreementId, setSendingAgreementId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const load = () =>
-    apiClient
-      .get<Restaurant[]>('/api/v1/admin/restaurants')
-      .then((r) => setRestaurants(r.data ?? []))
-      .catch(() => {});
+  const sendAgreement = async (r: Restaurant) => {
+    setTableMsg('');
+    setTableErr('');
+    setSendingAgreementId(r.id);
+    try {
+      const res = await apiClient.post<{ email?: string; agreement_url?: string }>(
+        `/api/v1/admin/restaurants/${r.id}/send-agreement`,
+        {}
+      );
+      setSelectedRest(null);
+      setTableMsg(
+        `Agreement email sent to ${res.data?.email || r.partner_email || r.email} for "${r.name}".`
+      );
+    } catch (err) {
+      setTableErr(err instanceof Error ? err.message : 'Unable to send agreement email.');
+    } finally {
+      setSendingAgreementId(null);
+    }
+  };
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const r = await apiClient.get<Restaurant[]>('/api/v1/admin/restaurants');
+      setRestaurants(r.data ?? []);
+    } finally {
+      setLoading(false);
+    }
+  };
   useEffect(() => {
     void load();
   }, []);
@@ -429,10 +463,13 @@ export const AdminRestaurantsPage: React.FC = () => {
     e.preventDefault();
     setMsg('');
     setErrMsg('');
+    setTableMsg('');
+    setTableErr('');
     if (loginCode.trim().length < 4) {
       setErrMsg('Restaurant login code must be at least 4 characters.');
       return;
     }
+    setCreating(true);
     try {
       await apiClient.post('/api/v1/admin/restaurants', {
         name: name.trim(),
@@ -442,51 +479,64 @@ export const AdminRestaurantsPage: React.FC = () => {
         commission_tier: 'ZERO_TIER',
         agreement_status: agreementStatus,
       });
+      const createdName = name.trim();
       setName('');
       setPartnerName('');
       setEmail('');
       setLoginCode('');
-      setMsg(
+      setShowAddForm(false);
+      setTableMsg(
         agreementStatus === 'APPROVED'
-          ? 'Restaurant created and activated (Agreement Approved).'
-          : 'Restaurant saved as Not Approved (account NOT activated).'
+          ? `Restaurant "${createdName}" created and activated.`
+          : `Restaurant "${createdName}" saved as Not Approved.`
       );
       await load();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Unable to create restaurant.');
+    } finally {
+      setCreating(false);
     }
   };
 
   const toggleAgreement = async (r: Restaurant) => {
-    const nextAgreement = r.agreement_status === 'APPROVED' ? 'NOT_APPROVED' : 'APPROVED';
-    await apiClient.put(`/api/v1/admin/restaurants/${r.id}`, { agreement_status: nextAgreement });
-    await load();
-  };
-
-  const openResetCode = (r: Restaurant) => {
     setTableMsg('');
     setTableErr('');
-    setDeleteConfirmId(null);
-    setResetTargetId(r.id);
-    setResetCodeValue(generateSecureCode());
+    setBusyId(r.id);
+    try {
+      const nextAgreement = r.agreement_status === 'APPROVED' ? 'NOT_APPROVED' : 'APPROVED';
+      await apiClient.put(`/api/v1/admin/restaurants/${r.id}`, { agreement_status: nextAgreement });
+      setTableMsg(
+        nextAgreement === 'APPROVED'
+          ? `Approved & activated "${r.name}".`
+          : `Revoked agreement for "${r.name}".`
+      );
+      await load();
+    } catch (err) {
+      setTableErr(err instanceof Error ? err.message : 'Unable to update agreement status.');
+    } finally {
+      setBusyId(null);
+    }
   };
 
-  const submitResetCode = async (restId: string) => {
+  const submitResetCode = async () => {
+    if (!resetTarget) return;
     setTableMsg('');
     setTableErr('');
     if (resetCodeValue.trim().length < 4) {
       setTableErr('Login code must be at least 4 characters.');
       return;
     }
+    const restId = resetTarget.id;
+    const restName = resetTarget.name;
     setBusyId(restId);
     try {
       const res = await apiClient.post<{ restaurant_id: string; login_code: string }>(
         `/api/v1/admin/restaurants/${restId}/reset-code`,
         { login_code: resetCodeValue.trim() }
       );
-      setResetTargetId(null);
+      setResetTarget(null);
       setRevealedCodes((prev) => ({ ...prev, [restId]: true }));
-      setTableMsg(`Login code updated to ${res.data?.login_code || resetCodeValue.trim()}.`);
+      setTableMsg(`Login code for "${restName}" updated to ${res.data?.login_code || resetCodeValue.trim()}.`);
       await load();
     } catch (err) {
       setTableErr(err instanceof Error ? err.message : 'Unable to reset login code.');
@@ -495,14 +545,17 @@ export const AdminRestaurantsPage: React.FC = () => {
     }
   };
 
-  const handleDeleteRestaurant = async (r: Restaurant) => {
+  const handleDeleteRestaurant = async () => {
+    if (!deleteTarget) return;
+    const r = deleteTarget;
     setTableMsg('');
     setTableErr('');
     setBusyId(r.id);
     try {
       await apiClient.delete(`/api/v1/admin/restaurants/${r.id}`);
-      setDeleteConfirmId(null);
-      setTableMsg(`Permanently removed ${r.name}.`);
+      setDeleteTarget(null);
+      if (selectedRest?.id === r.id) setSelectedRest(null);
+      setTableMsg(`Permanently removed "${r.name}".`);
       await load();
     } catch (err) {
       setTableErr(err instanceof Error ? err.message : 'Unable to delete restaurant.');
@@ -511,144 +564,417 @@ export const AdminRestaurantsPage: React.FC = () => {
     }
   };
 
-  const copyText = async (text: string) => {
+  const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setTableMsg(`Copied "${text}" to clipboard.`);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1500);
     } catch {
       // Clipboard API unavailable
     }
   };
 
+  const activeCount = restaurants.filter((r) => String(r.status).toUpperCase() === 'ACTIVE').length;
+  const approvedCount = restaurants.filter((r) => r.agreement_status === 'APPROVED').length;
+  const pendingOrRevokedCount = restaurants.length - approvedCount;
+  const suspendedCount = restaurants.filter((r) => String(r.status).toUpperCase() === 'SUSPENDED').length;
+
+  const applicationRestaurants = restaurants.filter((r) => {
+    const status = String(r.status || '').toUpperCase();
+    return status === 'PENDING' || r.agreement_status !== 'APPROVED';
+  });
+  const confirmedRestaurants = restaurants.filter((r) => {
+    const status = String(r.status || '').toUpperCase();
+    return status !== 'PENDING' && r.agreement_status === 'APPROVED';
+  });
+  const tabSource = restTab === 'APPLICATIONS' ? applicationRestaurants : confirmedRestaurants;
+
+  const q = query.trim().toLowerCase();
+  const filtered = tabSource.filter((r) => {
+    const status = String(r.status || '').toUpperCase();
+    const isApproved = r.agreement_status === 'APPROVED';
+    if (restTab === 'ACTIVE') {
+      if (filter === 'ACTIVE' && status !== 'ACTIVE') return false;
+      if (filter === 'APPROVED' && !isApproved) return false;
+      if (filter === 'NOT_APPROVED' && isApproved) return false;
+      if (filter === 'SUSPENDED' && status !== 'SUSPENDED') return false;
+    }
+    if (!q) return true;
+    return (
+      String(r.name || '').toLowerCase().includes(q) ||
+      String(r.partner_name || '').toLowerCase().includes(q) ||
+      String(r.partner_email || r.email || '').toLowerCase().includes(q) ||
+      String(r.city || '').toLowerCase().includes(q)
+    );
+  });
+
   return (
-    <div className="flex flex-col gap-6">
-      <form onSubmit={create} className="bg-surface border border-brand-light rounded-xl p-gutter-lg grid grid-cols-1 md:grid-cols-2 gap-4">
-        <h2 className="md:col-span-2 font-headline text-headline-sm text-brand-dark">Add Restaurant &amp; Provision Partner</h2>
+    <div className="flex flex-col gap-5">
+      {/* Top Switch Tabs: Active vs Applications */}
+      <div className="inline-flex items-center gap-1.5 bg-surface border border-brand-light rounded-2xl p-1.5 w-fit shadow-sm">
+        <button
+          type="button"
+          onClick={() => {
+            setRestTab('ACTIVE');
+            setFilter('ALL');
+          }}
+          className={`px-4 py-2 rounded-xl font-label text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+            restTab === 'ACTIVE'
+              ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+              : 'text-brand-dark hover:bg-surface-subtle'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[17px]">storefront</span>
+          <span>Active ({confirmedRestaurants.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRestTab('APPLICATIONS');
+            setFilter('ALL');
+          }}
+          className={`px-4 py-2 rounded-xl font-label text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+            restTab === 'APPLICATIONS'
+              ? 'bg-brand-orange text-on-brand-orange shadow-sm'
+              : 'text-brand-dark hover:bg-surface-subtle'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[17px]">assignment_add</span>
+          <span>Applications ({applicationRestaurants.length})</span>
+        </button>
+      </div>
 
-        <div>
-          <label className="block font-label text-label-sm text-brand-dark mb-1">Restaurant Name</label>
-          <input
-            placeholder="Restaurant Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            required
-            className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md"
-          />
+      {/* Alerts */}
+      {tableMsg && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{tableMsg}</span>
+          <button type="button" onClick={() => setTableMsg('')} className="text-emerald-700 hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+      {tableErr && (
+        <div className="rounded-xl bg-red-50 border border-red-200 text-red-700 px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{tableErr}</span>
+          <button type="button" onClick={() => setTableErr('')} className="text-red-700 hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Total Restaurants</span>
+            <span className="material-symbols-outlined text-[18px] text-brand-orange">storefront</span>
+          </div>
+          <div className="font-headline text-2xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {restaurants.length}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Registered partners</div>
         </div>
 
-        <div>
-          <label className="block font-label text-label-sm text-brand-dark mb-1">Restaurant Partner Name</label>
-          <input
-            placeholder="Partner Full Name"
-            value={partnerName}
-            onChange={(e) => setPartnerName(e.target.value)}
-            required
-            className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md"
-          />
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Active</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+          </div>
+          <div className="font-headline text-2xl font-bold text-emerald-700 tabular-nums mt-1.5">
+            {activeCount}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Live on marketplace</div>
         </div>
 
-        <div>
-          <label className="block font-label text-label-sm text-brand-dark mb-1">Restaurant Email</label>
-          <input
-            type="email"
-            placeholder="partner@restaurant.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md"
-          />
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Approved Agreements</span>
+            <span className="material-symbols-outlined text-[18px] text-emerald-600">verified</span>
+          </div>
+          <div className="font-headline text-2xl font-bold text-brand-dark tabular-nums mt-1.5">
+            {approvedCount}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Signed &amp; verified</div>
         </div>
 
-        <div>
-          <label className="block font-label text-label-sm text-brand-dark mb-1">Restaurant Login Code (used instead of password)</label>
-          <div className="flex gap-2">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-label text-muted-text uppercase">
+            <span>Pending / Revoked</span>
+            <span className="material-symbols-outlined text-[18px] text-amber-600">pending_actions</span>
+          </div>
+          <div className="font-headline text-2xl font-bold text-amber-700 tabular-nums mt-1.5">
+            {pendingOrRevokedCount}
+          </div>
+          <div className="text-[11px] text-muted-text mt-0.5">Awaiting approval</div>
+        </div>
+      </div>
+
+      {/* Collapsible Add Restaurant Form */}
+      {showAddForm && (
+        <form
+          onSubmit={create}
+          className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm grid grid-cols-1 md:grid-cols-2 gap-4"
+        >
+          <div className="md:col-span-2 flex items-center justify-between gap-2 pb-2 border-b border-brand-light">
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">
+                Add Restaurant &amp; Provision Partner
+              </h2>
+              <p className="text-xs text-muted-text mt-0.5">
+                Create a restaurant profile and generate login credentials for the partner portal.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="w-8 h-8 rounded-full bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-brand-dark hover:border-brand-orange"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+
+          <div>
+            <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+              Restaurant Name *
+            </label>
             <input
-              placeholder="Login Code"
-              value={loginCode}
-              onChange={(e) => setLoginCode(e.target.value)}
+              placeholder="e.g. Royal Biryani House"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
               required
-              className="flex-1 rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md font-mono"
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+            />
+          </div>
+
+          <div>
+            <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+              Partner Full Name *
+            </label>
+            <input
+              placeholder="Owner or manager name"
+              value={partnerName}
+              onChange={(e) => setPartnerName(e.target.value)}
+              required
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+            />
+          </div>
+
+          <div>
+            <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+              Partner Email *
+            </label>
+            <input
+              type="email"
+              placeholder="partner@restaurant.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+            />
+          </div>
+
+          <div>
+            <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+              Partner Login Code *
+            </label>
+            <div className="flex gap-2">
+              <input
+                placeholder="DEC-XXXXXXXX"
+                value={loginCode}
+                onChange={(e) => setLoginCode(e.target.value)}
+                required
+                className="flex-1 rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm font-mono text-brand-dark focus:outline-none focus:border-brand-orange"
+              />
+              <button
+                type="button"
+                onClick={generateLoginCode}
+                className="px-4 py-2 rounded-xl bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark hover:border-brand-orange"
+              >
+                Generate
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-label text-xs font-semibold text-brand-dark mb-1">
+              Agreement Status
+            </label>
+            <select
+              value={agreementStatus}
+              onChange={(e) => setAgreementStatus(e.target.value as 'APPROVED' | 'NOT_APPROVED')}
+              className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm text-brand-dark focus:outline-none focus:border-brand-orange"
+            >
+              <option value="APPROVED">Approved (Activate Account)</option>
+              <option value="NOT_APPROVED">Not Approved (Do Not Activate)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2 flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={creating}
+              className="px-6 py-2.5 rounded-full bg-brand-orange text-white font-label text-xs font-bold shadow-sm hover:opacity-95 disabled:opacity-60"
+            >
+              {creating ? 'Creating...' : 'Create Restaurant & Partner'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-4 py-2.5 rounded-full bg-surface border border-brand-light font-label text-xs font-semibold text-brand-dark"
+            >
+              Cancel
+            </button>
+            {msg && <span className="font-label text-xs text-emerald-700 font-semibold">{msg}</span>}
+            {errMsg && <span className="font-label text-xs text-red-700 font-semibold">{errMsg}</span>}
+          </div>
+        </form>
+      )}
+
+      {/* Main Directory Table */}
+      <section className="bg-surface border border-brand-light rounded-2xl p-5 md:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-headline text-headline-sm text-brand-dark">
+              {restTab === 'APPLICATIONS'
+                ? `Restaurant Applications (${filtered.length})`
+                : `Active Restaurants (${filtered.length})`}
+            </h2>
+            <p className="text-xs text-muted-text mt-0.5">
+              {restTab === 'APPLICATIONS'
+                ? 'Review new restaurant partner applications and approve to activate them.'
+                : 'Manage confirmed partner accounts, agreements, and live store status.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search name, partner or email..."
+              className="rounded-full bg-surface-subtle border border-brand-light px-3.5 py-1.5 text-xs text-brand-dark w-56 focus:outline-none focus:border-brand-orange"
             />
             <button
               type="button"
-              onClick={generateLoginCode}
-              className="px-4 py-2 rounded-DEFAULT bg-surface-subtle border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark"
+              onClick={() => void load()}
+              className="px-3.5 py-1.5 rounded-full border border-brand-light text-xs font-label font-semibold text-brand-dark hover:bg-surface-subtle"
             >
-              Generate
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setMsg('');
+                setErrMsg('');
+                if (!loginCode) setLoginCode(generateSecureCode());
+              }}
+              className="px-4 py-1.5 rounded-full bg-brand-orange text-white font-label text-xs font-bold shadow-sm hover:opacity-95 inline-flex items-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px]">add_business</span>
+              <span>Add Restaurant</span>
             </button>
           </div>
         </div>
 
-        <div>
-          <label className="block font-label text-label-sm text-brand-dark mb-1">Agreement</label>
-          <select
-            value={agreementStatus}
-            onChange={(e) => setAgreementStatus(e.target.value as 'APPROVED' | 'NOT_APPROVED')}
-            className="w-full rounded-DEFAULT bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-body-md"
-          >
-            <option value="APPROVED">Approved (Activate Account)</option>
-            <option value="NOT_APPROVED">Not Approved (Do Not Activate)</option>
-          </select>
-        </div>
-
-        <div className="md:col-span-2 flex flex-wrap items-center gap-3 pt-1">
-          <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover">
-            Create Restaurant &amp; Partner
-          </button>
-          {msg && <span className="font-label text-label-sm text-success">{msg}</span>}
-          {errMsg && <span className="font-label text-label-sm text-error">{errMsg}</span>}
-        </div>
-      </form>
-
-      <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h2 className="font-headline text-headline-sm text-brand-dark">All Restaurants</h2>
-          <div className="flex items-center gap-3">
-            {tableMsg && <span className="font-label text-label-sm text-success">{tableMsg}</span>}
-            {tableErr && <span className="font-label text-label-sm text-error">{tableErr}</span>}
+        {/* Filter Pills (Active tab only) */}
+        {restTab === 'ACTIVE' && (
+          <div className="flex flex-wrap gap-2 mb-4">
+            {([
+              { k: 'ALL', label: `All (${confirmedRestaurants.length})` },
+              { k: 'ACTIVE', label: `Active (${activeCount})` },
+              { k: 'APPROVED', label: `Approved (${approvedCount})` },
+              { k: 'SUSPENDED', label: `Suspended (${suspendedCount})` },
+            ] as const).map((t) => (
+              <button
+                key={t.k}
+                type="button"
+                onClick={() => setFilter(t.k)}
+                className={`px-3.5 py-1.5 rounded-full font-label text-xs border transition-colors ${
+                  filter === t.k
+                    ? 'bg-brand-orange text-on-brand-orange border-brand-orange'
+                    : 'bg-surface-subtle text-brand-dark border-brand-light hover:border-brand-orange/60'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-        </div>
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr>
-              <th className="p-3">Restaurant &amp; Partner</th>
-              <th className="p-3">Allotted Credentials</th>
-              <th className="p-3">Agreement</th>
-              <th className="p-3">Status</th>
-              <th className="p-3">Admin Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {restaurants.map((r) => {
-              const isRevealed = Boolean(revealedCodes[r.id]);
-              const code = r.allotted_login_code || null;
-              const partnerEmail = r.partner_email || r.email;
-              return (
-                <React.Fragment key={r.id}>
-                  <tr className="border-b border-brand-light">
-                    <td className="p-3">
-                      <div className="font-semibold text-brand-dark">{r.name}</div>
-                      {r.partner_name && (
-                        <div className="font-body text-body-xs text-muted-text">Partner: {r.partner_name}</div>
-                      )}
-                    </td>
-                    <td className="p-3">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-1.5 text-body-sm">
-                          <span className="text-brand-dark">{partnerEmail}</span>
-                          <button
-                            type="button"
-                            onClick={() => void copyText(partnerEmail)}
-                            className="font-label text-[11px] text-muted-text hover:text-brand-dark underline"
-                          >
-                            Copy
-                          </button>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-body text-sm">
+            <thead className="bg-surface-subtle border-y border-brand-light font-label text-[11px] text-muted-text uppercase">
+              <tr>
+                <th className="py-3 px-3">Restaurant &amp; Partner</th>
+                <th className="py-3 px-3">Credentials</th>
+                <th className="py-3 px-3">Agreement</th>
+                <th className="py-3 px-3">Status</th>
+                <th className="py-3 px-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-brand-light/70">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-xs text-muted-text">
+                    Loading restaurants...
+                  </td>
+                </tr>
+              ) : filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-xs text-muted-text">
+                    No restaurants match this filter.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const isRevealed = Boolean(revealedCodes[r.id]);
+                  const code = r.allotted_login_code || null;
+                  const partnerEmail = r.partner_email || r.email;
+                  const initials =
+                    String(r.name || 'R')
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((p) => p[0]?.toUpperCase() || '')
+                      .join('') || 'R';
+                  const isApproved = r.agreement_status === 'APPROVED';
+                  const status = String(r.status || 'ACTIVE').toUpperCase();
+
+                  return (
+                    <tr key={r.id} className="hover:bg-surface-subtle/60 transition-colors">
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-9 h-9 rounded-xl bg-brand-orange/10 text-brand-orange font-label text-xs font-bold inline-flex items-center justify-center shrink-0">
+                            {initials}
+                          </span>
+                          <div>
+                            <div className="font-label text-sm font-bold text-brand-dark">{r.name}</div>
+                            <div className="text-[11px] text-muted-text">
+                              Partner: {r.partner_name || '—'}
+                            </div>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-label text-[11px] text-muted-text uppercase">Code:</span>
-                          {code ? (
-                            <>
-                              <code className="px-2 py-0.5 rounded bg-surface-subtle border border-brand-light font-mono text-xs text-brand-dark">
+                      </td>
+
+                      <td className="py-3 px-3">
+                        <div className="flex flex-col gap-1">
+                          <div className="inline-flex items-center gap-1.5 text-xs">
+                            <span className="text-brand-dark font-medium">{partnerEmail}</span>
+                            <button
+                              type="button"
+                              onClick={() => void copyText(`email:${r.id}`, partnerEmail)}
+                              className="text-muted-text hover:text-brand-orange inline-flex items-center"
+                              title="Copy email"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">
+                                {copiedKey === `email:${r.id}` ? 'check' : 'content_copy'}
+                              </span>
+                            </button>
+                          </div>
+                          {code && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="text-[10px] font-label text-muted-text uppercase">Code:</span>
+                              <code className="px-2 py-0.5 rounded-md bg-surface-subtle border border-brand-light font-mono text-[11px] font-bold text-brand-dark">
                                 {isRevealed ? code : '••••••••'}
                               </code>
                               <button
@@ -656,128 +982,605 @@ export const AdminRestaurantsPage: React.FC = () => {
                                 onClick={() =>
                                   setRevealedCodes((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
                                 }
-                                className="font-label text-[11px] text-brand-orange hover:underline"
+                                className="font-label text-[10px] font-semibold text-brand-orange hover:underline"
                               >
                                 {isRevealed ? 'Hide' : 'Show'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void copyText(code)}
-                                className="font-label text-[11px] text-muted-text hover:text-brand-dark underline"
+                                onClick={() => void copyText(`code:${r.id}`, code)}
+                                className="text-muted-text hover:text-brand-orange inline-flex items-center"
+                                title="Copy login code"
                               >
-                                Copy
+                                <span className="material-symbols-outlined text-[13px]">
+                                  {copiedKey === `code:${r.id}` ? 'check' : 'content_copy'}
+                                </span>
                               </button>
-                            </>
-                          ) : (
-                            <span className="font-body text-body-xs text-muted-text italic">
-                              Reset code to view
-                            </span>
+                            </div>
                           )}
                         </div>
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <span className={`px-2.5 py-0.5 rounded-full font-label text-label-sm ${r.agreement_status === 'APPROVED' ? 'bg-success/10 text-success' : 'bg-error/10 text-error'}`}>
-                        {r.agreement_status === 'APPROVED' ? 'Approved' : 'Not Approved'}
-                      </span>
-                    </td>
-                    <td className="p-3 font-label text-label-sm">{r.status}</td>
-                    <td className="p-3">
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void toggleAgreement(r)}
-                          className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm hover:border-brand-dark"
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase ${
+                            isApproved
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border-amber-200'
+                          }`}
                         >
-                          {r.agreement_status === 'APPROVED' ? 'Revoke Agreement' : 'Approve & Activate'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openResetCode(r)}
-                          className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-orange"
+                          {isApproved ? 'Approved' : 'Not Approved'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2.5 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase ${
+                            status === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
                         >
-                          Reset Code
-                        </button>
-                        {deleteConfirmId === r.id ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={busyId === r.id}
-                              onClick={() => void handleDeleteRestaurant(r)}
-                              className="px-3 py-1 rounded-full bg-error text-white font-label text-label-sm disabled:opacity-50"
-                            >
-                              {busyId === r.id ? 'Removing...' : 'Confirm Delete'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteConfirmId(null)}
-                              className="px-2.5 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
+                          {status}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              setResetTargetId(null);
-                              setDeleteConfirmId(r.id);
-                            }}
-                            className="px-3 py-1 rounded-full bg-error/10 border border-error/30 font-label text-label-sm text-error hover:bg-error hover:text-white transition-colors"
+                            onClick={() => setSelectedRest(r)}
+                            className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-[11px] font-semibold text-brand-dark hover:border-brand-orange"
                           >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                  {resetTargetId === r.id && (
-                    <tr className="border-b border-brand-light bg-surface-subtle/60">
-                      <td colSpan={6} className="p-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-label text-label-sm text-brand-dark">
-                            New Login Code for {r.name}:
-                          </span>
-                          <input
-                            value={resetCodeValue}
-                            onChange={(e) => setResetCodeValue(e.target.value)}
-                            placeholder="New Login Code (4+ chars)"
-                            className="rounded-DEFAULT bg-surface border border-brand-light px-3 py-1.5 text-body-sm font-mono"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setResetCodeValue(`DEC-${Math.random().toString(36).substring(2, 8).toUpperCase()}`)
-                            }
-                            className="px-3 py-1.5 rounded-DEFAULT bg-surface border border-brand-light font-label text-label-sm hover:border-brand-dark"
-                          >
-                            Generate
+                            Details
                           </button>
                           <button
                             type="button"
                             disabled={busyId === r.id}
-                            onClick={() => void submitResetCode(r.id)}
-                            className="px-4 py-1.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:bg-orange-hover disabled:opacity-50"
+                            onClick={() => void toggleAgreement(r)}
+                            className={`px-3 py-1 rounded-full border font-label text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                              isApproved
+                                ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-600 hover:text-white'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-600 hover:text-white'
+                            }`}
                           >
-                            {busyId === r.id ? 'Saving...' : 'Save Code'}
+                            {isApproved ? 'Revoke' : 'Approve'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setResetTargetId(null)}
-                            className="px-3 py-1.5 rounded-full bg-surface border border-brand-light font-label text-label-sm"
+                            onClick={() => setDeleteTarget(r)}
+                            className="px-3 py-1 rounded-full bg-red-600/10 text-red-700 border border-red-200 font-label text-[11px] font-bold hover:bg-red-600 hover:text-white transition-colors"
                           >
-                            Cancel
+                            Delete
                           </button>
                         </div>
                       </td>
                     </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Restaurant Details Modal */}
+      {selectedRest && (() => {
+        const sr = selectedRest;
+        const isApproved = sr.agreement_status === 'APPROVED';
+        const isActive = String(sr.status || '').toUpperCase() === 'ACTIVE';
+        const partnerEmail = sr.partner_email || sr.email;
+        const code = sr.allotted_login_code || null;
+        const initials =
+          String(sr.name || 'R')
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('') || 'R';
+        const fullAddr = [sr.address_line1, sr.city].filter(Boolean).join(', ');
+        const hasCoords =
+          typeof sr.latitude === 'number' &&
+          typeof sr.longitude === 'number' &&
+          (sr.latitude !== 0 || sr.longitude !== 0);
+        const mapsUrl = hasCoords
+          ? `https://www.google.com/maps?q=${sr.latitude},${sr.longitude}`
+          : '';
+
+        return (
+          <div
+            className="fixed inset-0 z-[1000] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => setSelectedRest(null)}
+          >
+            <div
+              className="bg-surface w-full max-w-xl max-h-[90vh] rounded-3xl border border-brand-light shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="px-6 py-5 border-b border-brand-light bg-surface flex items-start justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-brand-orange text-white font-headline text-lg font-bold inline-flex items-center justify-center shrink-0 shadow-sm">
+                    {initials}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="font-headline text-lg font-bold text-brand-dark truncate">
+                        {sr.name}
+                      </h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-full border font-label text-[10px] font-bold uppercase ${
+                          isActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                        }`}
+                      >
+                        {sr.status}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void copyText(`id:${sr.id}`, sr.id)}
+                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-mono text-muted-text hover:text-brand-dark transition-colors"
+                      title="Copy Restaurant ID"
+                    >
+                      <span className="truncate">{sr.id}</span>
+                      <span className="material-symbols-outlined text-[13px]">
+                        {copiedKey === `id:${sr.id}` ? 'check' : 'content_copy'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRest(null)}
+                  className="w-8 h-8 rounded-full bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-brand-dark hover:border-brand-orange shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="p-6 overflow-y-auto flex flex-col gap-5 text-xs">
+                {/* Agreement Verification Bar */}
+                {isApproved ? (
+                  <div className="rounded-2xl bg-emerald-50/90 border border-emerald-200 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-[19px]">verified</span>
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-headline text-xs font-bold text-emerald-900">
+                          Partner Agreement Accepted
+                        </div>
+                        <p className="text-[11px] text-emerald-700 mt-0.5 leading-snug">
+                          Reviewed, details confirmed, and digitally accepted by the restaurant partner.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewAgreementRest(sr)}
+                      className="px-3.5 py-1.5 rounded-full bg-white border border-emerald-300 text-emerald-800 font-label text-[11px] font-bold hover:bg-emerald-600 hover:text-white hover:border-emerald-600 transition-colors inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">description</span>
+                      <span>View Agreement</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-amber-50/90 border border-amber-200 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-amber-500 text-white inline-flex items-center justify-center shrink-0">
+                        <span className="material-symbols-outlined text-[19px]">pending_actions</span>
+                      </span>
+                      <div>
+                        <div className="font-headline text-xs font-bold text-amber-900">
+                          Agreement Pending Acceptance
+                        </div>
+                        <p className="text-[11px] text-amber-700 mt-0.5">
+                          Send the agreement link so the partner can verify &amp; activate their store.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Section: Partner Contact */}
+                <div>
+                  <div className="text-[10px] font-label font-bold uppercase tracking-wider text-muted-text mb-2">
+                    Partner &amp; Contact
+                  </div>
+                  <div className="rounded-2xl border border-brand-light bg-surface-subtle/50 divide-y divide-brand-light/70">
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-muted-text shrink-0">Authorized Partner</span>
+                      <span className="font-semibold text-brand-dark text-right">
+                        {sr.partner_name || '—'}
+                      </span>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-muted-text shrink-0">Email Address</span>
+                      <div className="inline-flex items-center gap-1.5 min-w-0">
+                        <span className="font-semibold text-brand-dark break-all text-right">
+                          {partnerEmail}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copyText(`modal-email:${sr.id}`, partnerEmail)}
+                          className="text-muted-text hover:text-brand-orange shrink-0"
+                          title="Copy email"
+                        >
+                          <span className="material-symbols-outlined text-[14px]">
+                            {copiedKey === `modal-email:${sr.id}` ? 'check' : 'content_copy'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="px-4 py-3 flex items-center justify-between gap-3">
+                      <span className="text-muted-text shrink-0">Phone Number</span>
+                      <span className="font-mono font-semibold text-brand-dark">
+                        {sr.phone ? (
+                          <a href={`tel:${String(sr.phone).replace(/[^\d+]/g, '')}`} className="hover:text-brand-orange">
+                            {sr.phone}
+                          </a>
+                        ) : (
+                          'Not provided'
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section: Store Location */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-[10px] font-label font-bold uppercase tracking-wider text-muted-text">
+                      Store Location
+                    </span>
+                    {hasCoords && (
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-label font-semibold text-brand-orange hover:underline"
+                      >
+                        <span>Open in Maps</span>
+                        <span className="material-symbols-outlined text-[13px]">open_in_new</span>
+                      </a>
+                    )}
+                  </div>
+                  <div className="rounded-2xl border border-brand-light bg-surface-subtle/50 divide-y divide-brand-light/70">
+                    <div className="px-4 py-3 flex items-start justify-between gap-3">
+                      <span className="text-muted-text shrink-0">Address</span>
+                      <span className="font-semibold text-brand-dark text-right leading-relaxed break-words">
+                        {fullAddr || 'Not provided'}
+                      </span>
+                    </div>
+                    {hasCoords && (
+                      <div className="px-4 py-3 flex items-center justify-between gap-3">
+                        <span className="text-muted-text shrink-0">GPS Coordinates</span>
+                        <span className="font-mono text-[11px] text-brand-dark">
+                          {Number(sr.latitude).toFixed(5)}, {Number(sr.longitude).toFixed(5)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Legacy Code */}
+                {code && (
+                  <div className="rounded-2xl border border-brand-light bg-surface-subtle/50 px-4 py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[10px] font-label uppercase text-muted-text">Legacy Login Code</div>
+                      <div className="font-mono font-bold text-brand-dark mt-0.5">
+                        {revealedCodes[sr.id] ? code : '••••••••'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRevealedCodes((p) => ({ ...p, [sr.id]: !p[sr.id] }))}
+                        className="px-3 py-1 rounded-full bg-surface border border-brand-light font-label text-[11px] font-semibold text-brand-orange"
+                      >
+                        {revealedCodes[sr.id] ? 'Hide' : 'Show'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(`modal:${sr.id}`, code)}
+                        className="px-3 py-1 rounded-full bg-surface border border-brand-light font-label text-[11px] font-semibold text-brand-dark"
+                      >
+                        {copiedKey === `modal:${sr.id}` ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-6 py-4 border-t border-brand-light bg-surface-subtle/40 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRest(null)}
+                  className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark hover:border-brand-dark/30"
+                >
+                  Close
+                </button>
+                <div className="flex items-center gap-2">
+                  {!isApproved && (
+                    <button
+                      type="button"
+                      disabled={sendingAgreementId === sr.id}
+                      onClick={() => void sendAgreement(sr)}
+                      className="px-4 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95 disabled:opacity-60 inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">mail</span>
+                      <span>{sendingAgreementId === sr.id ? 'Sending...' : 'Send Agreement'}</span>
+                    </button>
                   )}
-                </React.Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                  <button
+                    type="button"
+                    disabled={busyId === sr.id}
+                    onClick={async () => {
+                      await toggleAgreement(sr);
+                      setSelectedRest(null);
+                    }}
+                    className={`px-4 py-2 rounded-full border font-label text-xs font-bold transition-colors disabled:opacity-50 ${
+                      isApproved
+                        ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-600 hover:text-white'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-600 hover:text-white'
+                    }`}
+                  >
+                    {isApproved ? 'Revoke Access' : 'Approve & Activate'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRest(null);
+                      setDeleteTarget(sr);
+                    }}
+                    className="px-4 py-2 rounded-full bg-red-600 text-white font-label text-xs font-bold hover:bg-red-700"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* View Accepted Agreement Modal */}
+      {viewAgreementRest && (() => {
+        const ar = viewAgreementRest;
+        const arEmail = ar.partner_email || ar.email;
+        const arAddr = [ar.address_line1, ar.city].filter(Boolean).join(', ') || 'Not provided';
+        const arHasCoords =
+          typeof ar.latitude === 'number' &&
+          typeof ar.longitude === 'number' &&
+          (ar.latitude !== 0 || ar.longitude !== 0);
+        return (
+          <div
+            className="fixed inset-0 z-[1150] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => setViewAgreementRest(null)}
+          >
+            <div
+              className="bg-surface w-full max-w-2xl max-h-[90vh] rounded-3xl border border-brand-light shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 border-b border-brand-light bg-surface flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-[20px]">verified</span>
+                  </span>
+                  <div>
+                    <h3 className="font-headline text-base font-bold text-brand-dark">
+                      DECuise Restaurant Partner Agreement
+                    </h3>
+                    <div className="text-[11px] text-emerald-700 font-semibold">
+                      Accepted &amp; Digitally Signed · {ar.name}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewAgreementRest(null)}
+                  className="w-8 h-8 rounded-full bg-surface-subtle border border-brand-light inline-flex items-center justify-center text-brand-dark hover:border-brand-orange"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto flex flex-col gap-4 text-xs leading-relaxed text-brand-dark">
+                <div className="rounded-2xl bg-surface-subtle border border-brand-light p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-[10px] font-label uppercase text-muted-text">Restaurant Name</div>
+                    <div className="font-bold mt-0.5">{ar.name}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-label uppercase text-muted-text">Authorized Partner</div>
+                    <div className="font-bold mt-0.5">{ar.partner_name || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-label uppercase text-muted-text">Email</div>
+                    <div className="font-semibold break-all mt-0.5">{arEmail}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-label uppercase text-muted-text">Phone</div>
+                    <div className="font-mono font-semibold mt-0.5">{ar.phone || 'Not provided'}</div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-[10px] font-label uppercase text-muted-text">Confirmed Registered Address</div>
+                    <div className="font-semibold mt-0.5">{arAddr}</div>
+                  </div>
+                  {arHasCoords && (
+                    <div className="sm:col-span-2">
+                      <div className="text-[10px] font-label uppercase text-muted-text">Pinned GPS Coordinates</div>
+                      <div className="font-mono mt-0.5">
+                        {Number(ar.latitude).toFixed(5)}, {Number(ar.longitude).toFixed(5)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2.5 text-brand-dark/90">
+                  <h4 className="font-headline font-bold text-xs text-brand-dark">
+                    1. Partnership &amp; Platform Scope
+                  </h4>
+                  <p>
+                    DECuise provides a digital food ordering, discovery, and delivery-dispatch platform connecting
+                    customers with registered restaurants. By accepting this agreement, the Partner authorizes DECuise
+                    to list the restaurant, display its menu, and accept customer orders on its behalf.
+                  </p>
+                  <h4 className="font-headline font-bold text-xs text-brand-dark">
+                    2. Food Quality, Safety &amp; Fulfillment
+                  </h4>
+                  <p>
+                    The Partner agrees to maintain valid food safety compliance, keep menu items and prices accurate,
+                    accept or reject incoming orders promptly, and prepare confirmed orders hygienically within the
+                    estimated preparation time.
+                  </p>
+                  <h4 className="font-headline font-bold text-xs text-brand-dark">
+                    3. Pricing, Fees &amp; Settlements
+                  </h4>
+                  <p>
+                    Order payouts are settled according to the commission tier configured in the DECuise Partner
+                    Dashboard. Applicable taxes, refunds for partner-caused issues, and platform charges will be
+                    itemized clearly in the Sales &amp; Settlements section.
+                  </p>
+                  <h4 className="font-headline font-bold text-xs text-brand-dark">
+                    4. Account Security &amp; Term
+                  </h4>
+                  <p>
+                    The Partner is responsible for safeguarding their login credentials. Either party may terminate
+                    this partnership by providing written notice through DECuise Support, subject to settlement of
+                    pending orders and balances.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 flex items-center gap-2 text-[11px] font-semibold text-emerald-800">
+                  <span className="material-symbols-outlined text-[16px]">task_alt</span>
+                  <span>
+                    Status: <strong>APPROVED</strong> · Accepted by <strong>{ar.partner_name || arEmail}</strong> ({arEmail})
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-6 py-3.5 border-t border-brand-light bg-surface-subtle/50 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewAgreementRest(null)}
+                  className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-4 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95 inline-flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[15px]">print</span>
+                  <span>Print / Save PDF</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Reset Login Code Modal */}
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-[1100] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setResetTarget(null)}
+        >
+          <div
+            className="bg-surface w-full max-w-md rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h3 className="font-headline text-base font-bold text-brand-dark">Reset Partner Login Code</h3>
+              <p className="text-xs text-muted-text mt-0.5">
+                Assign a new login code for <strong className="text-brand-dark">{resetTarget.name}</strong>.
+                Previous sessions will be revoked automatically.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={resetCodeValue}
+                onChange={(e) => setResetCodeValue(e.target.value)}
+                placeholder="DEC-XXXXXXXX"
+                className="flex-1 rounded-xl bg-surface-subtle border border-brand-light px-3.5 py-2.5 text-sm font-mono text-brand-dark focus:outline-none focus:border-brand-orange"
+              />
+              <button
+                type="button"
+                onClick={() => setResetCodeValue(generateSecureCode())}
+                className="px-3.5 py-2 rounded-xl bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark hover:border-brand-orange"
+              >
+                Generate
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyId === resetTarget.id}
+                onClick={() => void submitResetCode()}
+                className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95 disabled:opacity-60"
+              >
+                {busyId === resetTarget.id ? 'Saving...' : 'Save New Code'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Restaurant Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[1100] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setDeleteTarget(null)}
+        >
+          <div
+            className="bg-surface w-full max-w-md rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-full bg-red-50 text-red-600 border border-red-200 inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">delete_forever</span>
+              </span>
+              <div>
+                <h3 className="font-headline text-base font-bold text-brand-dark">Delete Restaurant?</h3>
+                <p className="text-xs text-muted-text mt-1 leading-relaxed">
+                  You are about to permanently remove{' '}
+                  <strong className="text-brand-dark">{deleteTarget.name}</strong> and revoke its partner
+                  portal access.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-full bg-surface border border-brand-light font-label text-xs font-bold text-brand-dark"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyId === deleteTarget.id}
+                onClick={() => void handleDeleteRestaurant()}
+                className="px-5 py-2 rounded-full bg-red-600 text-white font-label text-xs font-bold hover:bg-red-700 disabled:opacity-60"
+              >
+                {busyId === deleteTarget.id ? 'Deleting...' : 'Yes, Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
