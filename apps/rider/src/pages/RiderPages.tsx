@@ -8,7 +8,7 @@ import { RiderShell } from '../components/RiderShell';
 import { RiderRouteMap } from '../components/RiderRouteMap';
 import { AvailableOrder, AvailableOrderCard } from '../components/AvailableOrderCard';
 import { useOrderAlertSound } from '../lib/useOrderAlertSound';
-import { RiderKycDocType, uploadRiderKycDocument } from '../lib/supabaseKyc';
+import { RiderKycDocType, compressDocImage, uploadRiderKycDocument } from '../lib/supabaseKyc';
 
 interface RiderDashboardData {
   rider: Rider & { payout_account_summary?: string | null };
@@ -47,7 +47,7 @@ export const RiderLoginPage: React.FC = () => {
   const [dlNumber, setDlNumber] = useState('');
   const [panNumber, setPanNumber] = useState('');
   const [aadhaarNumber, setAadhaarNumber] = useState('');
-  const [docFiles, setDocFiles] = useState<Partial<Record<RiderKycDocType, File>>>({});
+  const [docFiles, setDocFiles] = useState<Partial<Record<RiderKycDocType, Blob>>>({});
   const [docPreviews, setDocPreviews] = useState<Partial<Record<RiderKycDocType, string>>>({});
   const [uploadStatus, setUploadStatus] = useState('');
 
@@ -199,7 +199,7 @@ export const RiderLoginPage: React.FC = () => {
 
   const handleFileSelect = (docType: RiderKycDocType, file: File | undefined) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (file.type && !file.type.startsWith('image/')) {
       setError('Please upload a JPG, PNG, or WEBP image file.');
       return;
     }
@@ -208,9 +208,23 @@ export const RiderLoginPage: React.FC = () => {
       return;
     }
     setError('');
-    setDocFiles((prev) => ({ ...prev, [docType]: file }));
-    const previewUrl = URL.createObjectURL(file);
-    setDocPreviews((prev) => ({ ...prev, [docType]: previewUrl }));
+    // Show immediate preview and compress into an in-memory Blob right away
+    // so Android WebView doesn't lose read access to the content:// URI before submit.
+    const immediatePreview = URL.createObjectURL(file);
+    setDocPreviews((prev) => ({ ...prev, [docType]: immediatePreview }));
+    void compressDocImage(file)
+      .then((blob) => {
+        setDocFiles((prev) => ({ ...prev, [docType]: blob }));
+        setDocPreviews((prev) => ({ ...prev, [docType]: URL.createObjectURL(blob) }));
+      })
+      .catch((err) => {
+        setDocPreviews((prev) => {
+          const next = { ...prev };
+          delete next[docType];
+          return next;
+        });
+        setError(err instanceof Error ? err.message : 'Unable to read image file. Please try another photo.');
+      });
   };
 
   const submitKycApplication = async (e: React.FormEvent) => {
