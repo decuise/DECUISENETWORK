@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
@@ -14,6 +14,51 @@ export const CustomerShell: React.FC<{ children: React.ReactNode; hideMobileHead
   const navigate = useNavigate();
   const location = useLocation();
   const [searchText, setSearchText] = useState('');
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  // Hide mobile bottom nav whenever a text input is focused or the soft keyboard opens
+  useEffect(() => {
+    const isTextField = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color', 'range'].includes(type);
+      }
+      return el.isContentEditable;
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (isTextField(e.target)) setKeyboardOpen(true);
+    };
+    const onFocusOut = () => {
+      window.setTimeout(() => {
+        if (!isTextField(document.activeElement)) setKeyboardOpen(false);
+      }, 120);
+    };
+
+    const baseHeight = window.innerHeight;
+    const onViewportResize = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const shrunk = baseHeight - vv.height > 120;
+      if (shrunk) {
+        setKeyboardOpen(true);
+      } else if (!isTextField(document.activeElement)) {
+        setKeyboardOpen(false);
+      }
+    };
+
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
+    };
+  }, []);
 
   const cartCount = items.reduce((s, i) => s + i.quantity, 0);
 
@@ -28,8 +73,8 @@ export const CustomerShell: React.FC<{ children: React.ReactNode; hideMobileHead
 
   return (
     <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body antialiased">
-      {/* Mobile Clean 2-Line Location Header (logo on right, no wordmark, no search bar) */}
-      {!hideMobileHeader && (
+      {/* Mobile Clean 2-Line Location Header (Home page only) */}
+      {!hideMobileHeader && location.pathname === '/' && (
         <header className="md:hidden sticky top-0 z-40 bg-surface border-b border-brand-light pt-[env(safe-area-inset-top)]">
           <div className="px-gutter-md py-3 flex items-center justify-between gap-3">
             <button
@@ -207,7 +252,8 @@ export const CustomerShell: React.FC<{ children: React.ReactNode; hideMobileHead
         </div>
       </footer>
 
-      {/* Mobile Bottom Navigation */}
+      {/* Mobile Bottom Navigation (hidden while typing / soft keyboard open) */}
+      {!keyboardOpen && (
       <nav
         aria-label="Mobile bottom navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-surface border-t border-brand-light px-1 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] grid grid-cols-5 shadow-[0_-2px_10px_rgba(36,35,31,0.06)]"
@@ -266,6 +312,7 @@ export const CustomerShell: React.FC<{ children: React.ReactNode; hideMobileHead
           <span className="font-label text-label-sm">{user ? 'Profile' : 'Sign in'}</span>
         </Link>
       </nav>
+      )}
     </div>
   );
 };

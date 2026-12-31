@@ -31,29 +31,100 @@ export const ProfilePage: React.FC = () => {
     )
   );
   const pastOrders = orders.filter((o) => !activeOrders.includes(o));
+  const deliveredCount = pastOrders.filter((o) => o.status === 'DELIVERED').length;
+
+  const displayName = user?.full_name?.trim() || 'decuIse Member';
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'D';
+
+  const appVersion = (import.meta.env.VITE_APP_VERSION as string | undefined) || '1.0.11';
 
   const quickActions = [
-    { label: 'Saved Address', icon: 'location_on', to: '/addresses' },
-    { label: 'Payment Modes', icon: 'credit_card', to: '/payments' },
-    { label: 'My Orders', icon: 'receipt_long', to: '/orders' },
-    { label: 'Notifications', icon: 'notifications', to: '/notifications' },
+    { label: 'Addresses', icon: 'location_on', to: '/addresses', iconBg: 'bg-orange-tint text-brand-orange' },
+    { label: 'Payments', icon: 'credit_card', to: '/payments', iconBg: 'bg-purple-tint text-brand-purple' },
+    {
+      label: 'Orders',
+      icon: 'receipt_long',
+      to: '/orders',
+      iconBg: 'bg-emerald-50 text-emerald-600',
+      badge: activeOrders.length > 0 ? activeOrders.length : undefined,
+    },
+    { label: 'Alerts', icon: 'notifications', to: '/notifications', iconBg: 'bg-amber-50 text-amber-600' },
   ];
 
-  const menuItems = [
-    { label: 'Edit Profile & Privacy', icon: 'person', action: () => navigate('/profile/edit') },
-    { label: 'Favourites', icon: 'favorite', action: () => navigate('/favourites') },
-    { label: 'Saved Addresses', icon: 'home', action: () => navigate('/addresses') },
-    { label: 'Payments & Refunds', icon: 'account_balance_wallet', action: () => navigate('/payments') },
-    { label: 'Help & Support', icon: 'support_agent', action: () => navigate('/support') },
+  const accountItems = [
+    {
+      label: 'Edit Profile & Privacy',
+      subtitle: 'Name, phone number & preferences',
+      icon: 'person',
+      iconBg: 'bg-orange-tint text-brand-orange',
+      action: () => navigate('/profile/edit'),
+    },
+    {
+      label: 'Favourites',
+      subtitle: 'Your saved restaurants & dishes',
+      icon: 'favorite',
+      iconBg: 'bg-rose-50 text-rose-500',
+      action: () => navigate('/favourites'),
+    },
+    {
+      label: 'Saved Addresses',
+      subtitle: 'Manage home, work & pinned spots',
+      icon: 'home',
+      iconBg: 'bg-sky-50 text-sky-600',
+      action: () => navigate('/addresses'),
+    },
   ];
+
+  const supportItems = [
+    {
+      label: 'Payments & Refunds',
+      subtitle: 'Transaction history & refund status',
+      icon: 'account_balance_wallet',
+      iconBg: 'bg-purple-tint text-brand-purple',
+      action: () => navigate('/payments'),
+    },
+    {
+      label: 'Help & Support',
+      subtitle: 'Live assistance, tickets & FAQs',
+      icon: 'support_agent',
+      iconBg: 'bg-emerald-50 text-emerald-600',
+      action: () => navigate('/support'),
+    },
+  ];
+
+  const formatOrderDate = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
 
   return (
-    <div className="min-h-screen bg-surface-subtle pb-10">
-      <div className="max-w-2xl mx-auto">
-        {/* Top Warm Brand Header */}
-        <section className="relative overflow-hidden bg-gradient-to-br from-brand-orange via-[#C94A22] to-brand-purple px-gutter-md md:px-6 pt-4 pb-12 text-brand-white md:rounded-b-3xl">
-          <div className="pointer-events-none absolute -right-12 -top-12 w-44 h-44 rounded-full bg-brand-yellow/20 blur-2xl" />
-          <div className="pointer-events-none absolute -left-8 bottom-0 w-36 h-36 rounded-full bg-brand-white/10 blur-xl" />
+    <div className="min-h-screen bg-surface-subtle pb-12">
+      <div className="max-w-5xl mx-auto md:px-6 md:pt-6">
+        {/* Hero Profile Banner */}
+        <section className="relative overflow-hidden bg-[#FFF9F4] border-b border-brand-light/70 md:border px-5 sm:px-7 pt-[max(1.25rem,env(safe-area-inset-top))] md:pt-5 pb-14 md:pb-8 text-[#1E1C1A] md:rounded-3xl shadow-sm">
+          {/* Mobile hero background (square crop) */}
+          <img
+            src="/profile-hero-bg.jpg"
+            alt=""
+            aria-hidden="true"
+            className="md:hidden pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-right-bottom"
+          />
+          {/* Laptop/Desktop wide banner background (edge-to-edge) */}
+          <img
+            src="/profile-hero-banner-wide.png"
+            alt=""
+            aria-hidden="true"
+            className="hidden md:block pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
+          />
+          {/* Soft cream scrim so text stays readable while the artwork shines */}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#FFF9F4]/90 via-[#FFF9F4]/45 to-transparent md:from-[#FFF9F4]/30 md:via-transparent md:to-transparent" />
 
           {/* Top Bar */}
           <div className="relative flex items-center justify-between mb-6">
@@ -61,7 +132,7 @@ export const ProfilePage: React.FC = () => {
               type="button"
               onClick={() => navigate(-1)}
               aria-label="Go back"
-              className="inline-flex items-center justify-center w-9 h-9 -ml-1.5 rounded-full bg-white/15 hover:bg-white/25 text-brand-white transition-colors"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-white/80 hover:bg-white border border-brand-light/80 backdrop-blur-sm text-[#1E1C1A] shadow-sm transition-colors"
             >
               <span className="material-symbols-outlined text-[20px]">arrow_back</span>
             </button>
@@ -70,214 +141,386 @@ export const ProfilePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => navigate('/support')}
-                className="px-3.5 py-1.5 rounded-full bg-white/95 hover:bg-white text-brand-orange font-label text-label-sm shadow-sm transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/95 hover:bg-white border border-brand-light/80 text-[#1E1C1A] font-label text-xs font-bold shadow-sm transition-colors"
               >
+                <span className="material-symbols-outlined text-[15px] text-brand-orange">support_agent</span>
                 Help
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/profile/edit')}
                 aria-label="Edit profile"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-brand-white transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/80 hover:bg-white border border-brand-light/80 backdrop-blur-sm text-[#1E1C1A] font-label text-xs font-semibold shadow-sm transition-colors"
               >
-                <span className="material-symbols-outlined text-[18px]">edit</span>
+                <span className="material-symbols-outlined text-[15px] text-brand-orange">edit</span>
+                <span className="hidden sm:inline">Edit</span>
               </button>
             </div>
           </div>
 
-          {/* User Identity */}
-          <div className="relative flex flex-col gap-0.5">
-            <h1 className="font-display text-[26px] leading-[32px] font-bold tracking-tight">
-              {user?.full_name || 'decuIse Member'}
-            </h1>
-            <p className="font-body text-body-sm text-white/90">
-              {[user?.phone, user?.email].filter(Boolean).join(' • ') || 'Complete your profile details'}
-            </p>
-          </div>
-        </section>
-
-        <div className="px-gutter-md md:px-6 -mt-6 relative z-10 flex flex-col gap-4">
-          {/* 4 Quick Action Tiles */}
-          <section className="grid grid-cols-4 gap-2">
-            {quickActions.map((item) => (
+          {/* User Identity + Stats Row */}
+          <div className="relative flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+            <div className="flex items-center gap-4 min-w-0">
               <button
-                key={item.label}
                 type="button"
-                onClick={() => navigate(item.to)}
-                className="bg-brand-white border border-brand-light rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 text-center shadow-sm hover:border-brand-orange/50 active:scale-[0.98] transition-all"
+                onClick={() => navigate('/profile/edit')}
+                className="relative w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-full bg-gradient-to-br from-[#EE3E14] to-[#FF7A45] border-2 border-white flex items-center justify-center text-white font-display text-2xl sm:text-[28px] font-bold shadow-[0_8px_22px_rgba(238,62,20,0.32)] shrink-0 hover:scale-[1.03] transition-transform"
+                aria-label="Edit profile"
               >
-                <span className="w-9 h-9 rounded-full bg-orange-tint text-brand-orange inline-flex items-center justify-center">
-                  <span className="material-symbols-outlined text-[20px]">{item.icon}</span>
-                </span>
-                <span className="font-label text-[11px] leading-tight text-brand-dark line-clamp-2">
-                  {item.label}
+                {initials}
+                <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-white text-[#1E1C1A] inline-flex items-center justify-center shadow border border-brand-light">
+                  <span className="material-symbols-outlined text-[13px]">edit</span>
                 </span>
               </button>
-            ))}
-          </section>
 
-          {/* Account Menu List */}
-          <section className="bg-brand-white border border-brand-light rounded-2xl overflow-hidden shadow-sm divide-y divide-brand-light">
-            {menuItems.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={item.action}
-                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-surface-subtle transition-colors"
-              >
-                <span className="flex items-center gap-3">
-                  <span className="material-symbols-outlined text-[20px] text-brand-dark/80">{item.icon}</span>
-                  <span className="font-label text-label-lg text-brand-dark font-medium">{item.label}</span>
-                </span>
-                <span className="material-symbols-outlined text-[20px] text-muted-text">chevron_right</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => void logout().then(() => navigate('/login'))}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-error/5 transition-colors"
-            >
-              <span className="flex items-center gap-3">
-                <span className="material-symbols-outlined text-[20px] text-error">logout</span>
-                <span className="font-label text-label-lg text-error font-medium">Sign Out</span>
-              </span>
-              <span className="material-symbols-outlined text-[20px] text-error/60">chevron_right</span>
-            </button>
-          </section>
-
-          {/* Active Orders */}
-          {activeOrders.length > 0 && (
-            <section className="flex flex-col gap-2.5 pt-1">
-              <h2 className="font-label text-label-sm uppercase tracking-wider text-muted-text px-1">
-                Active Orders
-              </h2>
-              {activeOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm flex flex-col gap-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-headline text-title-md text-brand-dark">
-                        {o.restaurant_name || 'Restaurant Order'}
-                      </div>
-                      <div className="font-mono text-mono-sm text-muted-text mt-0.5">{o.order_number}</div>
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-purple-tint text-on-purple-tint font-label text-label-sm shrink-0">
-                      {o.status.replace(/_/g, ' ')}
+              <div className="min-w-0 flex flex-col gap-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="font-display text-2xl sm:text-[28px] leading-tight font-bold tracking-tight text-[#1E1C1A] truncate">
+                    {displayName}
+                  </h1>
+                  {user?.email_verified && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50/95 border border-emerald-200 text-emerald-700 backdrop-blur-sm text-[10px] font-label font-semibold uppercase tracking-wide">
+                      <span className="material-symbols-outlined text-[12px]">verified</span>
+                      Verified
                     </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4A4640] font-body font-medium">
+                  {user?.phone ? (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[14px] text-brand-orange">call</span>
+                      {user.phone}
+                    </span>
+                  ) : (
+                    <span>Complete your profile details</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Summary Stat Pills */}
+            <div className="grid grid-cols-3 gap-2 sm:gap-2.5 md:min-w-[270px]">
+              {[
+                { label: 'Orders', value: loadingOrders ? '–' : orders.length },
+                { label: 'Active', value: loadingOrders ? '–' : activeOrders.length },
+                { label: 'Delivered', value: loadingOrders ? '–' : deliveredCount },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-2xl bg-white/80 border border-white/95 backdrop-blur-md shadow-sm px-3 py-2 text-center"
+                >
+                  <div className="font-display text-lg sm:text-xl font-bold leading-none tabular-nums text-[#1E1C1A]">
+                    {stat.value}
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => navigate('/support')}
-                      className="py-2.5 rounded-xl bg-orange-tint text-brand-orange font-label text-label-md hover:bg-brand-orange/15 transition-colors"
-                    >
-                      Help
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/orders/${o.id}/track`)}
-                      className="py-2.5 rounded-xl bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors"
-                    >
-                      Track Order
-                    </button>
-                  </div>
-                  <div className="font-body text-body-sm text-muted-text tabular-nums">
-                    Total: <strong className="text-brand-dark">{formatMoney(o.total_minor)}</strong>
+                  <div className="text-[10px] sm:text-[11px] font-label text-[#6E6A63] mt-1 tracking-wide font-medium">
+                    {stat.label}
                   </div>
                 </div>
               ))}
-            </section>
-          )}
-
-          {/* Past Orders */}
-          <section className="flex flex-col gap-2.5 pt-1">
-            <div className="flex items-center justify-between px-1">
-              <h2 className="font-label text-label-sm uppercase tracking-wider text-muted-text">
-                Past Orders
-              </h2>
-              {pastOrders.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/orders')}
-                  className="font-label text-label-sm text-brand-orange hover:underline"
-                >
-                  View More Orders
-                </button>
-              )}
             </div>
+          </div>
+        </section>
 
-            {loadingOrders ? (
-              <div className="bg-brand-white border border-brand-light rounded-2xl p-6 text-center font-body text-body-sm text-muted-text">
-                Loading your orders...
+        {/* Main Content Grid */}
+        <div className="px-4 md:px-0 -mt-8 md:mt-5 relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+          {/* Left Column: Quick Actions & Settings */}
+          <div className="lg:col-span-5 flex flex-col gap-4">
+            {/* 4 Quick Action Tiles */}
+            <section className="grid grid-cols-4 gap-2 sm:gap-2.5">
+              {quickActions.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => navigate(item.to)}
+                  className="relative bg-brand-white border border-brand-light rounded-2xl p-2.5 sm:p-3 flex flex-col items-center justify-center gap-1.5 text-center shadow-sm hover:border-brand-orange/40 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] transition-all"
+                >
+                  {item.badge !== undefined && (
+                    <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-brand-orange text-white text-[10px] font-bold inline-flex items-center justify-center shadow-sm">
+                      {item.badge}
+                    </span>
+                  )}
+                  <span className={`w-10 h-10 rounded-xl inline-flex items-center justify-center ${item.iconBg}`}>
+                    <span className="material-symbols-outlined text-[20px]">{item.icon}</span>
+                  </span>
+                  <span className="font-label text-[11px] font-semibold leading-tight text-brand-dark">
+                    {item.label}
+                  </span>
+                </button>
+              ))}
+            </section>
+
+            {/* My Account Group */}
+            <section className="bg-brand-white border border-brand-light rounded-2xl overflow-hidden shadow-sm">
+              <div className="px-4 pt-3.5 pb-1.5">
+                <h2 className="font-label text-[10px] font-bold uppercase tracking-[0.12em] text-muted-text">
+                  My Account
+                </h2>
               </div>
-            ) : pastOrders.length === 0 ? (
-              <div className="bg-brand-white border border-brand-light rounded-2xl p-5 shadow-sm flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-3">
+              <div className="divide-y divide-brand-light/70">
+                {accountItems.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={item.action}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-surface-subtle transition-colors group"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 ${item.iconBg}`}>
+                        <span className="material-symbols-outlined text-[19px]">{item.icon}</span>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block font-label text-sm text-brand-dark font-semibold leading-tight truncate">
+                          {item.label}
+                        </span>
+                        <span className="block font-body text-[11px] text-muted-text mt-0.5 truncate">
+                          {item.subtitle}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="material-symbols-outlined text-[19px] text-muted-text group-hover:text-brand-orange group-hover:translate-x-0.5 transition-all shrink-0">
+                      chevron_right
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Payments & Support Group */}
+            <section className="bg-brand-white border border-brand-light rounded-2xl overflow-hidden shadow-sm">
+              <div className="px-4 pt-3.5 pb-1.5">
+                <h2 className="font-label text-[10px] font-bold uppercase tracking-[0.12em] text-muted-text">
+                  Payments &amp; Support
+                </h2>
+              </div>
+              <div className="divide-y divide-brand-light/70">
+                {supportItems.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={item.action}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-surface-subtle transition-colors group"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 ${item.iconBg}`}>
+                        <span className="material-symbols-outlined text-[19px]">{item.icon}</span>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block font-label text-sm text-brand-dark font-semibold leading-tight truncate">
+                          {item.label}
+                        </span>
+                        <span className="block font-body text-[11px] text-muted-text mt-0.5 truncate">
+                          {item.subtitle}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="material-symbols-outlined text-[19px] text-muted-text group-hover:text-brand-orange group-hover:translate-x-0.5 transition-all shrink-0">
+                      chevron_right
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Sign Out Card */}
+            <button
+              type="button"
+              onClick={() => void logout().then(() => navigate('/login'))}
+              className="w-full bg-brand-white border border-red-100 hover:border-error/40 rounded-2xl px-4 py-3 shadow-sm flex items-center justify-between gap-3 text-left hover:bg-red-50/50 transition-all group"
+            >
+              <span className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-red-50 text-error inline-flex items-center justify-center">
+                  <span className="material-symbols-outlined text-[19px]">logout</span>
+                </span>
+                <span className="font-label text-sm text-error font-semibold">Sign Out</span>
+              </span>
+              <span className="material-symbols-outlined text-[19px] text-error/60 group-hover:translate-x-0.5 transition-transform">
+                chevron_right
+              </span>
+            </button>
+          </div>
+
+          {/* Right Column: Active & Past Orders */}
+          <div className="lg:col-span-7 flex flex-col gap-4">
+            {/* Active Orders */}
+            {activeOrders.length > 0 && (
+              <section className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-brand-dark inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-brand-orange animate-pulse" />
+                    Active Orders ({activeOrders.length})
+                  </h2>
+                </div>
+                {activeOrders.map((o) => (
+                  <div
+                    key={o.id}
+                    className="bg-brand-white border border-brand-orange/30 rounded-2xl p-4 shadow-sm flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+                          <span className="material-symbols-outlined text-[20px]">restaurant</span>
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-headline text-base font-bold text-brand-dark truncate">
+                            {o.restaurant_name || 'Restaurant Order'}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-text mt-0.5">
+                            {o.order_number}
+                            {o.created_at ? ` • ${formatOrderDate(o.created_at)}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-purple-tint text-on-purple-tint font-label text-[11px] font-bold shrink-0">
+                        {o.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-2.5 border-t border-brand-light/70 gap-3 flex-wrap">
+                      <span className="font-body text-xs text-muted-text tabular-nums">
+                        Total: <strong className="text-sm text-brand-dark">{formatMoney(o.total_minor)}</strong>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => navigate('/support')}
+                          className="px-3.5 py-2 rounded-full bg-surface-subtle border border-brand-light text-brand-dark font-label text-xs font-semibold hover:border-brand-orange/50 transition-colors"
+                        >
+                          Help
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/orders/${o.id}/track`)}
+                          className="px-4 py-2 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-xs font-bold inline-flex items-center gap-1 shadow-sm transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">location_searching</span>
+                          Track Order
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
+
+            {/* Past Orders */}
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-muted-text">
+                  Past Orders
+                </h2>
+                {pastOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/orders')}
+                    className="font-label text-xs font-semibold text-brand-orange hover:underline inline-flex items-center gap-0.5"
+                  >
+                    View All
+                    <span className="material-symbols-outlined text-[15px]">chevron_right</span>
+                  </button>
+                )}
+              </div>
+
+              {loadingOrders ? (
+                <div className="flex flex-col gap-2.5">
+                  {[1, 2].map((k) => (
+                    <div
+                      key={k}
+                      className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm animate-pulse flex flex-col gap-3"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-surface-subtle" />
+                          <div className="space-y-1.5">
+                            <div className="h-3.5 w-32 rounded bg-surface-subtle" />
+                            <div className="h-2.5 w-24 rounded bg-surface-subtle" />
+                          </div>
+                        </div>
+                        <div className="h-5 w-16 rounded-full bg-surface-subtle" />
+                      </div>
+                      <div className="h-8 w-full rounded-xl bg-surface-subtle" />
+                    </div>
+                  ))}
+                </div>
+              ) : pastOrders.length === 0 ? (
+                <div className="bg-brand-white border border-brand-light rounded-2xl p-6 shadow-sm flex flex-col items-center text-center gap-3">
+                  <div className="w-14 h-14 rounded-2xl bg-purple-tint text-brand-purple inline-flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[30px]">restaurant</span>
+                  </div>
                   <div>
-                    <h3 className="font-headline text-title-md text-brand-dark">You haven&apos;t ordered yet</h3>
-                    <p className="font-body text-body-sm text-muted-text mt-0.5">
-                      Fresh meals from local kitchens delivered fast to your doorstep.
+                    <h3 className="font-headline text-base font-bold text-brand-dark">
+                      You haven&apos;t ordered yet
+                    </h3>
+                    <p className="font-body text-xs text-muted-text mt-1 max-w-xs">
+                      Fresh meals from top local kitchens delivered hot to your doorstep.
                     </p>
                   </div>
-                  <div className="w-12 h-12 rounded-2xl bg-purple-tint text-brand-purple inline-flex items-center justify-center shrink-0">
-                    <span className="material-symbols-outlined text-[26px]">restaurant</span>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/')}
+                    className="mt-1 px-6 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                  >
+                    <span>Explore Restaurants</span>
+                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('/')}
-                  className="w-full py-3 rounded-xl bg-brand-orange hover:bg-orange-hover text-on-brand-orange font-label text-label-lg inline-flex items-center justify-center gap-2 transition-colors"
-                >
-                  <span>Explore decuIse</span>
-                  <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
-                </button>
-              </div>
-            ) : (
-              pastOrders.slice(0, 3).map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm flex flex-col gap-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-headline text-title-md text-brand-dark">
-                        {o.restaurant_name || 'Restaurant Order'}
+              ) : (
+                pastOrders.slice(0, 4).map((o) => (
+                  <div
+                    key={o.id}
+                    className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm hover:border-brand-orange/35 transition-colors flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-xl bg-surface-subtle text-brand-dark/70 inline-flex items-center justify-center shrink-0">
+                          <span className="material-symbols-outlined text-[20px]">fastfood</span>
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-headline text-[15px] font-bold text-brand-dark truncate">
+                            {o.restaurant_name || 'Restaurant Order'}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-text mt-0.5">
+                            {o.order_number}
+                            {o.created_at ? ` • ${formatOrderDate(o.created_at)}` : ''}
+                          </div>
+                        </div>
                       </div>
-                      <div className="font-mono text-mono-sm text-muted-text mt-0.5">{o.order_number}</div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-label text-[11px] font-semibold shrink-0 ${
+                          o.status === 'DELIVERED'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                            : 'bg-surface-subtle text-muted-text border border-brand-light'
+                        }`}
+                      >
+                        {o.status === 'DELIVERED' && (
+                          <span className="material-symbols-outlined text-[13px]">check_circle</span>
+                        )}
+                        {o.status === 'DELIVERED' ? 'Delivered' : o.status.replace(/_/g, ' ')}
+                      </span>
                     </div>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full font-label text-label-sm shrink-0 ${
-                        o.status === 'DELIVERED'
-                          ? 'bg-success/10 text-success'
-                          : 'bg-surface-subtle text-muted-text'
-                      }`}
-                    >
-                      {o.status === 'DELIVERED' ? 'Delivered' : o.status.replace(/_/g, ' ')}
-                    </span>
+                    <div className="flex items-center justify-between pt-2.5 border-t border-brand-light/70">
+                      <span className="font-body text-xs text-muted-text tabular-nums">
+                        Bill Total:{' '}
+                        <strong className="text-sm text-brand-dark">{formatMoney(o.total_minor)}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/restaurants/${o.restaurant_id}`)}
+                        className="inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-orange-tint text-brand-orange font-label text-xs font-bold hover:bg-brand-orange hover:text-white transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">replay</span>
+                        Reorder
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-brand-light">
-                    <span className="font-body text-body-sm text-muted-text tabular-nums">
-                      Bill Total: <strong className="text-brand-dark">{formatMoney(o.total_minor)}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/restaurants/${o.restaurant_id}`)}
-                      className="px-4 py-1.5 rounded-xl bg-orange-tint text-on-orange-tint font-label text-label-sm hover:bg-brand-orange hover:text-white transition-colors"
-                    >
-                      Reorder
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </section>
-
-          <p className="text-center font-label text-label-sm text-muted-text pt-2">
-            decuIse App • Version 1.0.0
-          </p>
+                ))
+              )}
+            </section>
+          </div>
         </div>
+
+        <p className="text-center font-label text-[11px] text-muted-text pt-8">
+          decuIse Customer App • Version {appVersion}
+        </p>
       </div>
     </div>
   );
