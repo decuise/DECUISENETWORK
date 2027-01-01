@@ -515,7 +515,10 @@ export const RestaurantMenuPage: React.FC = () => {
   const [variantId, setVariantId] = useState('');
   const [addonIds, setAddonIds] = useState<string[]>([]);
   const [instructions, setInstructions] = useState('');
-  const [favMsg, setFavMsg] = useState('');
+  const [isRestaurantSaved, setIsRestaurantSaved] = useState(false);
+  const [togglingRestFav, setTogglingRestFav] = useState(false);
+  const [savedItemIds, setSavedItemIds] = useState<Record<string, boolean>>({});
+  const [togglingItemFavs, setTogglingItemFavs] = useState<Record<string, boolean>>({});
   const [dishQuery, setDishQuery] = useState('');
   const [dietFilter, setDietFilter] = useState<'ALL' | 'VEG' | 'NON_VEG'>('ALL');
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
@@ -535,6 +538,34 @@ export const RestaurantMenuPage: React.FC = () => {
       })
       .finally(() => setLoading(false));
   }, [id]);
+
+  // Sync saved state for this restaurant and its food items from user's favourites
+  useEffect(() => {
+    if (!user || !id) {
+      setIsRestaurantSaved(false);
+      setSavedItemIds({});
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .get<Array<{ id: string; target_type: string; target_id: string }>>('/api/v1/customers/favourites')
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.data ?? [];
+        setIsRestaurantSaved(list.some((f) => f.target_type === 'RESTAURANT' && f.target_id === id));
+        const itemMap: Record<string, boolean> = {};
+        for (const f of list) {
+          if (f.target_type === 'MENU_ITEM') {
+            itemMap[f.target_id] = true;
+          }
+        }
+        setSavedItemIds(itemMap);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user, id]);
 
   if (loading) return <div className="p-12 text-center text-muted-text">Loading restaurant menu...</div>;
   if (!restaurant) return <div className="p-12 text-center text-muted-text">Restaurant not found.</div>;
@@ -581,11 +612,48 @@ export const RestaurantMenuPage: React.FC = () => {
 
   const toggleFav = async () => {
     if (!user) return navigate('/login');
-    const res = await apiClient.post<{ favourited: boolean }>('/api/v1/customers/favourites/toggle', {
-      target_type: 'RESTAURANT',
-      target_id: restaurant.id,
-    });
-    setFavMsg(res.data?.favourited ? 'Saved' : 'Removed');
+    if (togglingRestFav) return;
+    const prev = isRestaurantSaved;
+    setIsRestaurantSaved(!prev);
+    setTogglingRestFav(true);
+    try {
+      const res = await apiClient.post<{ favourited: boolean }>('/api/v1/customers/favourites/toggle', {
+        target_type: 'RESTAURANT',
+        target_id: restaurant.id,
+      });
+      if (typeof res.data?.favourited === 'boolean') {
+        setIsRestaurantSaved(res.data.favourited);
+      }
+    } catch {
+      setIsRestaurantSaved(prev);
+    } finally {
+      setTogglingRestFav(false);
+    }
+  };
+
+  const toggleItemFav = async (menuItemId: string) => {
+    if (!user) return navigate('/login');
+    if (togglingItemFavs[menuItemId]) return;
+    const prev = Boolean(savedItemIds[menuItemId]);
+    setSavedItemIds((cur) => ({ ...cur, [menuItemId]: !prev }));
+    setTogglingItemFavs((cur) => ({ ...cur, [menuItemId]: true }));
+    try {
+      const res = await apiClient.post<{ favourited: boolean }>('/api/v1/customers/favourites/toggle', {
+        target_type: 'MENU_ITEM',
+        target_id: menuItemId,
+      });
+      if (typeof res.data?.favourited === 'boolean') {
+        setSavedItemIds((cur) => ({ ...cur, [menuItemId]: res.data!.favourited }));
+      }
+    } catch {
+      setSavedItemIds((cur) => ({ ...cur, [menuItemId]: prev }));
+    } finally {
+      setTogglingItemFavs((cur) => {
+        const next = { ...cur };
+        delete next[menuItemId];
+        return next;
+      });
+    }
   };
 
   const cartCount = cartItems.reduce((s, i) => s + i.quantity, 0);
@@ -640,11 +708,23 @@ export const RestaurantMenuPage: React.FC = () => {
             </span>
             <button
               type="button"
+              disabled={togglingRestFav}
               onClick={() => void toggleFav()}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm text-brand-dark hover:border-brand-dark"
+              aria-pressed={isRestaurantSaved}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border font-label text-label-sm transition-all active:scale-95 disabled:opacity-60 ${
+                isRestaurantSaved
+                  ? 'bg-orange-tint border-brand-orange/35 text-brand-orange font-bold shadow-xs'
+                  : 'bg-surface-subtle border-brand-light text-brand-dark hover:border-brand-dark'
+              }`}
             >
-              <span className="material-symbols-outlined text-[16px] text-brand-orange" aria-hidden="true">favorite</span>
-              <span>{favMsg || 'Save'}</span>
+              <span
+                className="material-symbols-outlined text-[16px] text-brand-orange"
+                style={{ fontVariationSettings: isRestaurantSaved ? "'FILL' 1" : "'FILL' 0" }}
+                aria-hidden="true"
+              >
+                favorite
+              </span>
+              <span>{isRestaurantSaved ? 'Saved' : 'Save'}</span>
             </button>
           </div>
         </div>
@@ -747,6 +827,35 @@ export const RestaurantMenuPage: React.FC = () => {
                               {item.description}
                             </p>
                           )}
+                          <div className="mt-1.5">
+                            {(() => {
+                              const isItemSaved = Boolean(savedItemIds[item.id]);
+                              const itemBusy = Boolean(togglingItemFavs[item.id]);
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={itemBusy}
+                                  onClick={() => void toggleItemFav(item.id)}
+                                  aria-pressed={isItemSaved}
+                                  aria-label={isItemSaved ? `Remove ${item.name} from saved` : `Save ${item.name}`}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-label text-[11px] transition-all active:scale-95 disabled:opacity-60 ${
+                                    isItemSaved
+                                      ? 'bg-orange-tint border-brand-orange/35 text-brand-orange font-bold'
+                                      : 'bg-surface-subtle border-brand-light text-muted-text hover:text-brand-dark hover:border-brand-dark/40'
+                                  }`}
+                                >
+                                  <span
+                                    className="material-symbols-outlined text-[14px] text-brand-orange"
+                                    style={{ fontVariationSettings: isItemSaved ? "'FILL' 1" : "'FILL' 0" }}
+                                    aria-hidden="true"
+                                  >
+                                    favorite
+                                  </span>
+                                  <span>{isItemSaved ? 'Saved' : 'Save'}</span>
+                                </button>
+                              );
+                            })()}
+                          </div>
                         </div>
 
                         {/* Right ~30%: Thumbnail + Overlapping ADD / Stepper */}

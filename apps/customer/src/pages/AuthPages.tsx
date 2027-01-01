@@ -1,8 +1,62 @@
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { isStrongPassword, isValidEmail } from '@decuise/validation';
-import { useAuth } from '../context/AuthContext';
+import { AccountAlreadyExistsError, useAuth } from '../context/AuthContext';
 import { apiClient, firebaseService } from '../lib/env';
+
+const AccountExistsPopup: React.FC<{
+  email?: string;
+  message: string;
+  onClose: () => void;
+}> = ({ email, message, onClose }) => (
+  <div
+    className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+    onClick={onClose}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="account-exists-title"
+  >
+    <div
+      className="bg-brand-white w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-start gap-3">
+        <span className="w-11 h-11 rounded-full bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+          <span className="material-symbols-outlined text-[24px]">account_circle_off</span>
+        </span>
+        <div className="min-w-0">
+          <h2 id="account-exists-title" className="font-headline text-base font-bold text-brand-dark">
+            Account Already Created
+          </h2>
+          {email && (
+            <p className="font-mono text-[11px] text-brand-dark font-semibold break-all mt-0.5">{email}</p>
+          )}
+          <p className="font-body text-xs text-muted-text mt-1.5 leading-relaxed">{message}</p>
+        </div>
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-5 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-xs font-bold transition-colors"
+        >
+          Use Another Email
+        </button>
+      </div>
+    </div>
+  </div>
+);
+
+function isAccountExistsMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('already registered') ||
+    lower.includes('already in use') ||
+    lower.includes('email-already-in-use') ||
+    lower.includes('one decuise portal') ||
+    lower.includes('one portal')
+  );
+}
 
 const AuthCardShell: React.FC<{ title: string; subtitle: string; children: React.ReactNode }> = ({
   title,
@@ -35,6 +89,7 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   // If user returns from native Google/Apple redirect sign-in, proceed automatically
   React.useEffect(() => {
@@ -53,7 +108,12 @@ export const LoginPage: React.FC = () => {
       await login(email, password);
       navigate('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      const msg = err instanceof Error ? err.message : 'Login failed';
+      if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
+        setExistsPopup({ email: email.trim().toLowerCase(), message: msg });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -71,7 +131,15 @@ export const LoginPage: React.FC = () => {
         navigate('/onboarding/name');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
+        setExistsPopup({
+          email: err instanceof AccountAlreadyExistsError ? err.email : undefined,
+          message: msg,
+        });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -89,7 +157,15 @@ export const LoginPage: React.FC = () => {
         navigate('/onboarding/name');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Apple Sign-In failed');
+      const msg = err instanceof Error ? err.message : 'Apple Sign-In failed';
+      if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
+        setExistsPopup({
+          email: err instanceof AccountAlreadyExistsError ? err.email : undefined,
+          message: msg,
+        });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -105,17 +181,35 @@ export const LoginPage: React.FC = () => {
     }
     setLoading(true);
     try {
-      // 1. Check whether account already exists (backend D1 first, then Firebase fallback)
+      // 1. Check whether account already exists (and whether it belongs to the Customer portal)
       let exists = false;
+      let roleMatch: boolean | undefined = undefined;
+      let existingPortal: string | undefined = undefined;
       try {
-        const res = await apiClient.post<{ exists: boolean }>('/api/v1/auth/check-email', { email: cleaned });
+        const res = await apiClient.post<{
+          exists: boolean;
+          role_match?: boolean;
+          existing_portal?: string;
+        }>('/api/v1/auth/check-email', { email: cleaned, expected_role: 'CUSTOMER' });
         exists = Boolean(res.data?.exists);
+        roleMatch = res.data?.role_match;
+        existingPortal = res.data?.existing_portal;
       } catch {
         exists = await firebaseService.checkEmailExists(cleaned);
       }
 
+      if (exists && roleMatch === false) {
+        setExistsPopup({
+          email: cleaned,
+          message: existingPortal
+            ? `This email is already registered as a ${existingPortal} account. Each email can only be used on one DECuise portal. Please use a different email for Customer.`
+            : 'This email is already registered on another DECuise portal. Please use a different email for Customer.',
+        });
+        return;
+      }
+
       if (exists) {
-        // Existing user -> ask for password to sign in
+        // Existing customer -> ask for password to sign in
         setEmail(cleaned);
         setPassword('');
         setInfo('Account found! Enter your password to continue.');
@@ -323,6 +417,14 @@ export const LoginPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      {existsPopup && (
+        <AccountExistsPopup
+          email={existsPopup.email}
+          message={existsPopup.message}
+          onClose={() => setExistsPopup(null)}
+        />
+      )}
     </div>
   );
 };
@@ -336,6 +438,7 @@ export const RegisterPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -349,7 +452,12 @@ export const RegisterPage: React.FC = () => {
       await apiClient.post('/api/v1/auth/send-email-otp', {}).catch(() => {});
       navigate('/verify-email');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
+      const msg = err instanceof Error ? err.message : 'Registration failed';
+      if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
+        setExistsPopup({ email: email.trim().toLowerCase(), message: msg });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -416,7 +524,15 @@ export const RegisterPage: React.FC = () => {
             await loginWithGoogle();
             navigate('/');
           } catch (err) {
-            setError(err instanceof Error ? err.message : 'Google Sign-In failed');
+            const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+            if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
+              setExistsPopup({
+                email: err instanceof AccountAlreadyExistsError ? err.email : undefined,
+                message: msg,
+              });
+            } else {
+              setError(msg);
+            }
           } finally {
             setLoading(false);
           }
@@ -432,6 +548,13 @@ export const RegisterPage: React.FC = () => {
           Sign in
         </Link>
       </p>
+      {existsPopup && (
+        <AccountExistsPopup
+          email={existsPopup.email}
+          message={existsPopup.message}
+          onClose={() => setExistsPopup(null)}
+        />
+      )}
     </AuthCardShell>
   );
 };

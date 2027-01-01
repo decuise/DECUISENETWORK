@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiClient } from '../lib/env';
 import { isStrongPassword } from '@decuise/validation';
-import { useAuth } from '../context/AuthContext';
+import { AccountAlreadyExistsError, useAuth } from '../context/AuthContext';
 import { useLocationContext } from '../context/LocationContext';
 import { DecuiseWritingAnimation } from '../components/DecuiseWritingAnimation';
 import { AddressPickerMap, MiniMapPreview } from '../components/OsmMap';
@@ -184,6 +184,7 @@ export const OnboardingNamePage: React.FC = () => {
   const [phone, setPhone] = useState(user?.phone || '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   const phoneDigits = phone.replace(/\D/g, '');
   const isValidPhone = phoneDigits.length >= 10;
@@ -215,7 +216,25 @@ export const OnboardingNamePage: React.FC = () => {
       localStorage.setItem('decuise_customer_name', fullName);
       navigate('/onboarding/location');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create your account. Please try again.');
+      const msg = err instanceof Error ? err.message : 'Unable to create your account. Please try again.';
+      const lower = msg.toLowerCase();
+      if (
+        err instanceof AccountAlreadyExistsError ||
+        lower.includes('already registered') ||
+        lower.includes('already in use') ||
+        lower.includes('email-already-in-use') ||
+        lower.includes('one portal')
+      ) {
+        setExistsPopup({
+          email:
+            (err instanceof AccountAlreadyExistsError ? err.email : undefined) ||
+            sessionStorage.getItem('decuise_pending_email') ||
+            undefined,
+          message: msg,
+        });
+      } else {
+        setError(msg);
+      }
     } finally {
       setSaving(false);
     }
@@ -287,6 +306,46 @@ export const OnboardingNamePage: React.FC = () => {
           </button>
         </div>
       </form>
+      {existsPopup && (
+        <div
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setExistsPopup(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-brand-white w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-11 h-11 rounded-full bg-orange-tint text-brand-orange inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[24px]">account_circle_off</span>
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-headline text-base font-bold text-brand-dark">Account Already Created</h2>
+                {existsPopup.email && (
+                  <p className="font-mono text-[11px] font-semibold text-brand-dark break-all mt-0.5">
+                    {existsPopup.email}
+                  </p>
+                )}
+                <p className="font-body text-xs text-muted-text mt-1.5 leading-relaxed">{existsPopup.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setExistsPopup(null);
+                  navigate('/login', { replace: true });
+                }}
+                className="px-5 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-xs font-bold transition-colors"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </OnboardingShell>
   );
 };

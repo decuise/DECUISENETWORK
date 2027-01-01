@@ -1,4 +1,6 @@
 import { ApiClient, DecuiseFirebaseService } from '@decuise/api-client';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 
 export const ENV = {
   apiBaseUrl: import.meta.env.DEV ? '' : (import.meta.env.VITE_API_BASE_URL || 'https://api.decuise.in'),
@@ -14,6 +16,21 @@ export const ENV = {
 };
 
 export const firebaseService = new DecuiseFirebaseService(ENV.firebase);
+
+if (Capacitor.isNativePlatform()) {
+  firebaseService.setNativeAuthHandlers({
+    googleSignIn: async () => {
+      const result = await FirebaseAuthentication.signInWithGoogle();
+      return {
+        idToken: result.credential?.idToken ?? null,
+        accessToken: result.credential?.accessToken ?? null,
+      };
+    },
+    signOut: async () => {
+      await FirebaseAuthentication.signOut();
+    },
+  });
+}
 
 export async function getAuthToken(): Promise<string | null> {
   if (firebaseService.isConfigured) {

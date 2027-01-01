@@ -900,15 +900,18 @@ pub async fn partner_register_self(mut req: Request, env: &Env) -> Result<Respon
 
     // Strict one-email = one-dashboard policy
     let existing = db
-        .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
+        .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
         .bind(&[email.clone().into(), firebase_uid.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
-    if existing.is_some() {
+    if let Some(row) = existing {
+        let portal = crate::routes::auth::portal_label_for_role(&val_str(row.get("role")));
         return json_err(
             409,
             "EMAIL_EXISTS",
-            "This email address is already registered with another DECuise account.",
+            &format!(
+                "This email is already registered as a {portal} account. Each email can only be used for one portal."
+            ),
         );
     }
 

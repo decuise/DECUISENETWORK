@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Order, OrderStatus, Restaurant, UserAddress } from '@decuise/shared-types';
 import { RealtimeClient } from '@decuise/api-client';
@@ -80,67 +80,768 @@ function formatPaymentMethod(method?: string): string {
   }
 }
 
+const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
+  'PENDING',
+  'CONFIRMED',
+  'PREPARING',
+  'READY_FOR_PICKUP',
+  'RIDER_ASSIGNED',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+];
+
+function isActiveOrderStatus(status: OrderStatus): boolean {
+  return ACTIVE_ORDER_STATUSES.includes(status);
+}
+
+function isRawRestaurantId(value?: string | null): boolean {
+  if (!value) return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return /^rest_[a-f0-9-]{8,}$/i.test(trimmed);
+}
+
+function formatOrderCardDate(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+
+  const timeStr = date.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  if (sameDay) return `Today, ${timeStr}`;
+  if (isYesterday) return `Yesterday, ${timeStr}`;
+  const dateStr = date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+  });
+  return `${dateStr} · ${timeStr}`;
+}
+
+function getOrderStatusMeta(status: OrderStatus) {
+  if (status === 'DELIVERED') {
+    return {
+      label: 'Delivered',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200/80',
+      icon: 'check_circle',
+      isActive: false,
+      isDelivered: true,
+      isCancelled: false,
+    };
+  }
+  if (status === 'CANCELLED') {
+    return {
+      label: 'Cancelled',
+      badgeClass: 'bg-red-50 text-red-700 border border-red-200/80',
+      icon: 'cancel',
+      isActive: false,
+      isDelivered: false,
+      isCancelled: true,
+    };
+  }
+  const shortMap: Partial<Record<OrderStatus, string>> = {
+    PENDING: 'Placed',
+    CONFIRMED: 'Confirmed',
+    PREPARING: 'Preparing',
+    READY_FOR_PICKUP: 'Ready',
+    RIDER_ASSIGNED: 'Rider Assigned',
+    PICKED_UP: 'Picked Up',
+    OUT_FOR_DELIVERY: 'On the Way',
+  };
+  return {
+    label: shortMap[status] || status.replace(/_/g, ' '),
+    badgeClass: 'bg-orange-tint text-brand-orange border border-brand-orange/25',
+    icon: 'bolt',
+    isActive: true,
+    isDelivered: false,
+    isCancelled: false,
+  };
+}
+
+type OrderFilterTab = 'ALL' | 'ACTIVE' | 'DELIVERED' | 'CANCELLED';
+
 export const OrderHistoryPage: React.FC = () => {
   const navigate = useNavigate();
+  const { replaceCart } = useCart();
   const [orders, setOrders] = useState<Order[]>([]);
+  const [orderDetailsMap, setOrderDetailsMap] = useState<Record<string, Order>>({});
+  const [restaurantsMap, setRestaurantsMap] = useState<Record<string, Restaurant>>({});
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<OrderFilterTab>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
 
-  useEffect(() => {
-    apiClient
-      .get<Order[]>('/api/v1/orders')
-      .then((res) => setOrders(res.data ?? []))
-      .finally(() => setLoading(false));
+  const loadOrders = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setErrorMsg(null);
+
+    try {
+      const [ordersRes, restaurantsRes] = await Promise.allSettled([
+        apiClient.get<Order[]>('/api/v1/orders'),
+        apiClient.get<Restaurant[]>('/api/v1/restaurants'),
+      ]);
+
+      if (ordersRes.status === 'rejected') {
+        throw ordersRes.reason;
+      }
+
+      const list = ordersRes.value.data ?? [];
+      setOrders(list);
+
+      if (restaurantsRes.status === 'fulfilled' && Array.isArray(restaurantsRes.value.data)) {
+        const nextRestMap: Record<string, Restaurant> = {};
+        for (const r of restaurantsRes.value.data) {
+          nextRestMap[r.id] = r;
+        }
+        setRestaurantsMap(nextRestMap);
+      }
+
+      // Enrich recent orders in background so cards display item summaries and resolved names
+      const toEnrich = list.slice(0, 15);
+      if (toEnrich.length > 0) {
+        setLoadingDetails(true);
+        const batchSize = 5;
+        const collected: Record<string, Order> = {};
+        for (let i = 0; i < toEnrich.length; i += batchSize) {
+          const slice = toEnrich.slice(i, i + batchSize);
+          const results = await Promise.allSettled(
+            slice.map((ord) => apiClient.get<Order>(`/api/v1/orders/${ord.id}`))
+          );
+          results.forEach((r, idx) => {
+            if (r.status === 'fulfilled' && r.value.data) {
+              collected[slice[idx].id] = r.value.data;
+            }
+          });
+          setOrderDetailsMap((prev) => ({ ...prev, ...collected }));
+        }
+        setLoadingDetails(false);
+      }
+    } catch {
+      setErrorMsg('Unable to load your orders right now. Please try again.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
-  if (loading) return <div className="p-12 text-center text-muted-text">Loading order history...</div>;
+  useEffect(() => {
+    void loadOrders(false);
+  }, [loadOrders]);
 
-  return (
-    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
-      <h1 className="font-display text-headline-lg text-brand-dark mb-6">Order History</h1>
-      {orders.length === 0 ? (
-        <div className="bg-surface-subtle border border-brand-light rounded-xl p-10 text-center">
-          <p className="font-headline text-headline-sm text-brand-dark">No orders yet</p>
-          <p className="font-body text-body-md text-muted-text mt-1">Your past and active orders will appear here.</p>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="mt-4 px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md"
-          >
-            Explore Restaurants
-          </button>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {orders.map((o) => (
-            <div
-              key={o.id}
-              className="bg-surface border border-brand-light rounded-xl p-gutter-md flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+  const resolveRestaurantName = useCallback(
+    (order: Order): string => {
+      const detail = orderDetailsMap[order.id];
+      const restaurant = restaurantsMap[order.restaurant_id];
+      if (!isRawRestaurantId(detail?.restaurant_name)) return detail!.restaurant_name!.trim();
+      if (!isRawRestaurantId(restaurant?.name)) return restaurant!.name.trim();
+      if (!isRawRestaurantId(order.restaurant_name)) return order.restaurant_name!.trim();
+      return 'Restaurant Order';
+    },
+    [orderDetailsMap, restaurantsMap]
+  );
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let delivered = 0;
+    let cancelled = 0;
+    for (const o of orders) {
+      if (o.status === 'DELIVERED') delivered += 1;
+      else if (o.status === 'CANCELLED') cancelled += 1;
+      else active += 1;
+    }
+    return { all: orders.length, active, delivered, cancelled };
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (activeTab === 'ACTIVE' && !isActiveOrderStatus(o.status)) return false;
+      if (activeTab === 'DELIVERED' && o.status !== 'DELIVERED') return false;
+      if (activeTab === 'CANCELLED' && o.status !== 'CANCELLED') return false;
+      if (!q) return true;
+
+      const restName = resolveRestaurantName(o).toLowerCase();
+      const orderNum = (o.order_number || '').toLowerCase();
+      const detail = orderDetailsMap[o.id];
+      const itemsText = (detail?.items ?? o.items ?? [])
+        .map((it) => it.item_name.toLowerCase())
+        .join(' ');
+      return restName.includes(q) || orderNum.includes(q) || itemsText.includes(q);
+    });
+  }, [orders, activeTab, searchQuery, resolveRestaurantName, orderDetailsMap]);
+
+  const activeFiltered = useMemo(
+    () => filteredOrders.filter((o) => isActiveOrderStatus(o.status)),
+    [filteredOrders]
+  );
+  const pastFiltered = useMemo(
+    () => filteredOrders.filter((o) => !isActiveOrderStatus(o.status)),
+    [filteredOrders]
+  );
+
+  const handleReorder = async (order: Order) => {
+    setReorderingId(order.id);
+    try {
+      let detail = orderDetailsMap[order.id];
+      if (!detail || !detail.items || detail.items.length === 0) {
+        const res = await apiClient.get<Order>(`/api/v1/orders/${order.id}`);
+        if (res.data) {
+          detail = res.data;
+          setOrderDetailsMap((prev) => ({ ...prev, [order.id]: res.data! }));
+        }
+      }
+      const items = detail?.items ?? order.items ?? [];
+      const restName = resolveRestaurantName(order);
+      if (items.length > 0) {
+        replaceCart(
+          order.restaurant_id,
+          restName,
+          items.map((it) => ({
+            menu_item_id: it.menu_item_id,
+            variant_id: null,
+            addon_ids: [],
+            quantity: it.quantity,
+            instructions: it.instructions,
+            name: it.item_name,
+            unit_price_minor: it.unit_price_minor,
+          }))
+        );
+        navigate('/cart');
+      } else {
+        navigate(`/restaurants/${order.restaurant_id}`);
+      }
+    } catch {
+      navigate(`/restaurants/${order.restaurant_id}`);
+    } finally {
+      setReorderingId(null);
+    }
+  };
+
+  const renderOrderCard = (o: Order) => {
+    const detail = orderDetailsMap[o.id];
+    const restaurant = restaurantsMap[o.restaurant_id];
+    const statusMeta = getOrderStatusMeta(o.status);
+    const restaurantName = resolveRestaurantName(o);
+    const thumbUrl = restaurant?.logo_url || restaurant?.cover_url || null;
+    const locality = restaurant?.city || restaurant?.address_line1 || null;
+    const items = detail?.items ?? o.items ?? [];
+    const totalItemCount = items.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const activeStepIdx = LIFECYCLE.findIndex((step) => step.statuses.includes(o.status));
+    const isReordering = reorderingId === o.id;
+    const riderName = detail?.rider_name || o.rider_name;
+    const cancelReason = detail?.cancellation_reason || o.cancellation_reason;
+
+    return (
+      <article
+        key={o.id}
+        className={`bg-brand-white rounded-2xl border overflow-hidden transition-all shadow-[0_1px_4px_rgba(36,35,31,0.04)] hover:shadow-md ${
+          statusMeta.isActive
+            ? 'border-brand-orange/40 ring-1 ring-brand-orange/10'
+            : 'border-brand-light hover:border-brand-orange/35'
+        }`}
+      >
+        {/* Live Progress Strip for Active Orders */}
+        {statusMeta.isActive && (
+          <div className="bg-gradient-to-r from-[#FFF3EE] to-[#FFF9F6] border-b border-brand-orange/15 px-4 py-2.5">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="inline-flex items-center gap-1.5 font-label text-[11px] font-bold text-brand-orange uppercase tracking-wide">
+                <span className="w-2 h-2 rounded-full bg-brand-orange animate-pulse" />
+                {STATUS_LABELS[o.status] || statusMeta.label}
+              </span>
+              {riderName && (
+                <span className="inline-flex items-center gap-1 font-label text-[11px] font-medium text-brand-dark truncate max-w-[150px]">
+                  <span className="material-symbols-outlined text-[14px] text-brand-orange">two_wheeler</span>
+                  {riderName}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {LIFECYCLE.map((step, idx) => {
+                const filled = idx <= Math.max(activeStepIdx, 0);
+                return (
+                  <div key={step.key} className="flex flex-col gap-1">
+                    <div
+                      className={`h-1.5 rounded-full transition-all ${
+                        filled ? 'bg-brand-orange' : 'bg-brand-orange/20'
+                      }`}
+                    />
+                    <span
+                      className={`font-label text-[10px] leading-none truncate ${
+                        filled ? 'text-brand-dark font-semibold' : 'text-muted-text'
+                      }`}
+                    >
+                      {step.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="p-4 flex flex-col gap-3.5">
+          {/* Header Row: Restaurant Thumbnail + Name + Status Pill */}
+          <div className="flex items-start justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => navigate(`/restaurants/${o.restaurant_id}`)}
+              className="flex items-center gap-3 min-w-0 flex-1 text-left group"
             >
-              <div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono text-mono-sm text-brand-dark font-bold">{o.order_number}</span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-orange-tint text-on-orange-tint font-label text-label-sm">
-                    {o.status.replace(/_/g, ' ')}
+              {thumbUrl ? (
+                <img
+                  src={thumbUrl}
+                  alt={restaurantName}
+                  className="w-12 h-12 rounded-xl object-cover border border-brand-light/80 shrink-0 bg-surface-subtle"
+                />
+              ) : (
+                <span
+                  className={`w-12 h-12 rounded-xl inline-flex items-center justify-center shrink-0 border ${
+                    statusMeta.isActive
+                      ? 'bg-orange-tint text-brand-orange border-brand-orange/20'
+                      : statusMeta.isCancelled
+                        ? 'bg-red-50/70 text-red-500 border-red-100'
+                        : 'bg-surface-subtle text-brand-dark/75 border-brand-light/80'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[22px]">restaurant</span>
+                </span>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1">
+                  <h3 className="font-headline text-[15px] sm:text-[16px] font-bold text-brand-dark group-hover:text-brand-orange transition-colors truncate">
+                    {restaurantName}
+                  </h3>
+                  <span className="material-symbols-outlined text-[16px] text-muted-text group-hover:text-brand-orange transition-colors shrink-0">
+                    chevron_right
                   </span>
                 </div>
-                <div className="font-headline text-title-md text-brand-dark mt-1">
-                  {o.restaurant_name || o.restaurant_id}
-                </div>
-                <div className="font-body text-body-sm text-muted-text">
-                  {new Date(o.created_at).toLocaleString()} • {formatMoney(o.total_minor)}
-                </div>
+                <p className="font-body text-[12px] text-muted-text truncate mt-0.5">
+                  {locality ? `${locality} · ` : ''}
+                  {formatOrderCardDate(o.created_at)}
+                </p>
               </div>
+            </button>
+
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-label text-[11px] font-bold shrink-0 ${statusMeta.badgeClass}`}
+            >
+              {statusMeta.isActive ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
+              ) : (
+                <span className="material-symbols-outlined text-[13px]">{statusMeta.icon}</span>
+              )}
+              {statusMeta.label}
+            </span>
+          </div>
+
+          {/* Ordered Items Receipt Preview */}
+          <div className="rounded-xl bg-surface-subtle/80 border border-brand-light/70 px-3 py-2.5">
+            {items.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                {items.slice(0, 3).map((it) => (
+                  <div key={it.id} className="flex items-baseline justify-between gap-2 text-[13px]">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-brand-white border border-brand-light font-mono text-[11px] font-bold text-brand-dark shrink-0">
+                        {it.quantity}×
+                      </span>
+                      <span className="font-body text-brand-dark truncate">
+                        {it.item_name}
+                        {it.variant_name ? (
+                          <span className="text-muted-text"> ({it.variant_name})</span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[12px] text-muted-text tabular-nums shrink-0">
+                      {formatMoney(it.total_price_minor)}
+                    </span>
+                  </div>
+                ))}
+                {items.length > 3 && (
+                  <div className="font-label text-[11px] text-brand-orange font-semibold pt-0.5">
+                    +{items.length - 3} more item{items.length - 3 > 1 ? 's' : ''}
+                  </div>
+                )}
+              </div>
+            ) : loadingDetails && !detail ? (
+              <div className="flex items-center justify-between gap-3 py-0.5 animate-pulse">
+                <div className="h-3.5 w-44 rounded bg-brand-light/80" />
+                <div className="h-3.5 w-12 rounded bg-brand-light/80" />
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-[12px] text-muted-text">
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <span className="material-symbols-outlined text-[15px] text-muted-text shrink-0">
+                    receipt_long
+                  </span>
+                  <span className="truncate">
+                    {o.delivery_address_snapshot || formatPaymentMethod(o.payment_method)}
+                  </span>
+                </span>
+                <span className="font-label text-[11px] font-semibold text-brand-orange shrink-0">
+                  View receipt
+                </span>
+              </div>
+            )}
+
+            {statusMeta.isCancelled && cancelReason && (
+              <div className="mt-2 pt-2 border-t border-brand-light/70 flex items-start gap-1.5 text-[11px] text-red-700">
+                <span className="material-symbols-outlined text-[14px] shrink-0 mt-0.5">info</span>
+                <span className="line-clamp-2">{cancelReason}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Order Meta & Bill Total Row */}
+          <div className="flex items-center justify-between gap-3 px-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <span className="font-mono text-[11px] font-semibold text-muted-text bg-surface-subtle px-2 py-0.5 rounded-md border border-brand-light/70">
+                {o.order_number}
+              </span>
+              <span className="inline-flex items-center gap-1 font-body text-[11px] text-muted-text">
+                <span className="material-symbols-outlined text-[13px]">
+                  {o.payment_method === 'CASH_ON_DELIVERY' ? 'payments' : 'credit_card'}
+                </span>
+                {formatPaymentMethod(o.payment_method)}
+              </span>
+              {totalItemCount > 0 && (
+                <span className="font-body text-[11px] text-muted-text">
+                  · {totalItemCount} item{totalItemCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="text-right shrink-0">
+              <div className="font-display text-[17px] leading-none font-bold text-brand-dark tabular-nums">
+                {formatMoney(o.total_minor)}
+              </div>
+            </div>
+          </div>
+
+          {/* Action Buttons Footer */}
+          <div className="pt-3 border-t border-brand-light/70 grid grid-cols-2 gap-2.5">
+            {statusMeta.isActive ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('/support')}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-[12px] font-semibold text-brand-dark transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]">support_agent</span>
+                  Help
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/orders/${o.id}/track`)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-brand-orange hover:bg-orange-hover text-white font-label text-[12px] font-bold shadow-sm transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]">location_searching</span>
+                  Track Live
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/orders/${o.id}/track`)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-[12px] font-semibold text-brand-dark transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]">receipt_long</span>
+                  {statusMeta.isDelivered ? 'Details & Rate' : 'View Details'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isReordering}
+                  onClick={() => void handleReorder(o)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-brand-orange hover:bg-orange-hover disabled:opacity-60 text-white font-label text-[12px] font-bold shadow-sm transition-colors"
+                >
+                  <span
+                    className={`material-symbols-outlined text-[16px] ${isReordering ? 'animate-spin' : ''}`}
+                  >
+                    {isReordering ? 'progress_activity' : 'replay'}
+                  </span>
+                  {isReordering ? 'Adding…' : 'Reorder'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const filterTabs: { key: OrderFilterTab; label: string; count: number; showDot?: boolean }[] = [
+    { key: 'ALL', label: 'All', count: counts.all },
+    { key: 'ACTIVE', label: 'Active', count: counts.active, showDot: counts.active > 0 },
+    { key: 'DELIVERED', label: 'Delivered', count: counts.delivered },
+    ...(counts.cancelled > 0
+      ? [{ key: 'CANCELLED' as OrderFilterTab, label: 'Cancelled', count: counts.cancelled }]
+      : []),
+  ];
+
+  return (
+    <div className="min-h-screen bg-surface-subtle">
+      {/* Top Sticky Header Band */}
+      <div className="sticky top-0 md:top-16 z-30 bg-surface/95 backdrop-blur-md border-b border-brand-light pt-[max(0.875rem,env(safe-area-inset-top))] md:pt-5 pb-3.5">
+        <div className="max-w-4xl mx-auto px-4 md:px-6 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-display text-[24px] sm:text-[28px] leading-tight font-bold text-brand-dark tracking-tight">
+                  My Orders
+                </h1>
+                {!loading && counts.active > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-tint border border-brand-orange/25 font-label text-[11px] font-bold text-brand-orange">
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
+                    {counts.active} live
+                  </span>
+                )}
+              </div>
+              <p className="font-body text-[12px] sm:text-[13px] text-muted-text mt-0.5">
+                {loading
+                  ? 'Fetching your recent orders…'
+                  : orders.length === 0
+                    ? 'Track live deliveries and reorder past favourites'
+                    : `${orders.length} order${orders.length === 1 ? '' : 's'} placed · ${counts.delivered} delivered`}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => navigate(`/orders/${o.id}/track`)}
-                className="px-5 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-label-md text-brand-dark hover:border-brand-dark"
+                onClick={() => void loadOrders(true)}
+                disabled={refreshing || loading}
+                aria-label="Refresh orders"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:border-brand-orange/40 hover:text-brand-orange transition-colors disabled:opacity-50"
               >
-                Track / Details
+                <span
+                  className={`material-symbols-outlined text-[19px] ${refreshing ? 'animate-spin' : ''}`}
+                >
+                  refresh
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/support')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:border-brand-orange/40 font-label text-[12px] font-semibold transition-colors"
+              >
+                <span className="material-symbols-outlined text-[15px] text-brand-orange">support_agent</span>
+                Help
               </button>
             </div>
-          ))}
+          </div>
+
+          {/* Search & Filter Tabs (shown when user has orders) */}
+          {!loading && orders.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search restaurant, dish, or order #"
+                  className="w-full pl-10 pr-9 py-2 rounded-xl bg-surface-subtle border border-brand-light text-[13px] text-brand-dark placeholder:text-muted-text focus:bg-brand-white focus:border-brand-orange focus:ring-0 transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full inline-flex items-center justify-center text-muted-text hover:text-brand-dark hover:bg-brand-light/60"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">close</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+                {filterTabs.map((tab) => {
+                  const selected = activeTab === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setActiveTab(tab.key)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                        selected
+                          ? 'bg-brand-dark text-brand-white shadow-sm'
+                          : 'bg-brand-white text-muted-text border border-brand-light hover:border-brand-dark/30 hover:text-brand-dark'
+                      }`}
+                    >
+                      {tab.showDot && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            selected ? 'bg-brand-orange' : 'bg-brand-orange animate-pulse'
+                          }`}
+                        />
+                      )}
+                      <span>{tab.label}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.2 rounded-full tabular-nums ${
+                          selected ? 'bg-white/20 text-white' : 'bg-surface-subtle text-muted-text'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </div>
+
+      {/* Main Content Container */}
+      <div className="max-w-4xl mx-auto px-4 md:px-6 pt-4 pb-10">
+        {loading ? (
+          <div className="flex flex-col gap-3.5">
+            {[1, 2, 3].map((k) => (
+              <div
+                key={k}
+                className="bg-brand-white border border-brand-light rounded-2xl p-4 shadow-sm animate-pulse flex flex-col gap-3.5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 flex-1">
+                    <div className="w-12 h-12 rounded-xl bg-surface-subtle shrink-0" />
+                    <div className="space-y-2 flex-1">
+                      <div className="h-4 w-40 rounded bg-surface-subtle" />
+                      <div className="h-3 w-28 rounded bg-surface-subtle" />
+                    </div>
+                  </div>
+                  <div className="h-6 w-20 rounded-full bg-surface-subtle" />
+                </div>
+                <div className="h-14 rounded-xl bg-surface-subtle" />
+                <div className="flex items-center justify-between">
+                  <div className="h-4 w-32 rounded bg-surface-subtle" />
+                  <div className="h-5 w-16 rounded bg-surface-subtle" />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-brand-light/70">
+                  <div className="h-10 rounded-xl bg-surface-subtle" />
+                  <div className="h-10 rounded-xl bg-surface-subtle" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : errorMsg ? (
+          <div className="bg-brand-white border border-red-200 rounded-2xl p-8 text-center shadow-sm flex flex-col items-center gap-3">
+            <span className="w-14 h-14 rounded-2xl bg-red-50 text-red-600 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[28px]">cloud_off</span>
+            </span>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Couldn&apos;t load orders</h2>
+              <p className="font-body text-body-sm text-muted-text mt-1">{errorMsg}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadOrders(false)}
+              className="mt-1 px-6 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-label-md font-bold shadow-sm transition-colors"
+            >
+              Try Again
+            </button>
+          </div>
+        ) : orders.length === 0 ? (
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-8 sm:p-12 text-center shadow-sm flex flex-col items-center gap-3.5 mt-2">
+            <div className="w-16 h-16 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[34px]">receipt_long</span>
+            </div>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">No orders yet</h2>
+              <p className="font-body text-body-md text-muted-text mt-1 max-w-xs mx-auto">
+                Craving something delicious? Your live deliveries and past receipts will show up right here.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="mt-1 inline-flex items-center gap-1.5 px-6 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-label-md font-bold shadow-sm transition-colors"
+            >
+              <span>Explore Restaurants</span>
+              <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+            </button>
+          </div>
+        ) : filteredOrders.length === 0 ? (
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-8 text-center shadow-sm flex flex-col items-center gap-3">
+            <div className="w-14 h-14 rounded-2xl bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[28px]">search_off</span>
+            </div>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">No matching orders</h2>
+              <p className="font-body text-body-sm text-muted-text mt-1">
+                Try adjusting your search or switching the order filter.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setActiveTab('ALL');
+              }}
+              className="mt-1 px-5 py-2 rounded-full bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-md text-brand-dark transition-colors"
+            >
+              Clear Filters
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-6">
+            {/* Active Orders Section */}
+            {activeFiltered.length > 0 && (
+              <section className="flex flex-col gap-3">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-brand-dark inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-brand-orange animate-pulse" />
+                    Active Orders ({activeFiltered.length})
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {activeFiltered.map(renderOrderCard)}
+                </div>
+              </section>
+            )}
+
+            {/* Past Orders Section */}
+            {pastFiltered.length > 0 && (
+              <section className="flex flex-col gap-3">
+                {activeFiltered.length > 0 && (
+                  <div className="flex items-center justify-between px-1">
+                    <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-muted-text">
+                      Past Orders ({pastFiltered.length})
+                    </h2>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {pastFiltered.map(renderOrderCard)}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -148,7 +849,7 @@ export const OrderHistoryPage: React.FC = () => {
 export const OrderTrackingPage: React.FC = () => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { addItem, clearCart } = useCart();
+  const { replaceCart } = useCart();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [rating, setRating] = useState(5);
@@ -372,9 +1073,10 @@ export const OrderTrackingPage: React.FC = () => {
   };
 
   const handleReorder = () => {
-    clearCart();
-    for (const item of order.items ?? []) {
-      addItem(order.restaurant_id, order.restaurant_name || 'Restaurant', {
+    replaceCart(
+      order.restaurant_id,
+      order.restaurant_name || 'Restaurant',
+      (order.items ?? []).map((item) => ({
         menu_item_id: item.menu_item_id,
         variant_id: null,
         addon_ids: [],
@@ -382,8 +1084,8 @@ export const OrderTrackingPage: React.FC = () => {
         instructions: item.instructions,
         name: item.item_name,
         unit_price_minor: item.unit_price_minor,
-      });
-    }
+      }))
+    );
     navigate('/cart');
   };
 

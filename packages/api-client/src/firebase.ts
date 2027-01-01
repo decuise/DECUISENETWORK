@@ -6,6 +6,7 @@ import {
   createUserWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCredential,
   getRedirectResult,
   fetchSignInMethodsForEmail,
   GoogleAuthProvider,
@@ -30,11 +31,26 @@ export interface FirebaseConfig {
   appId: string;
 }
 
+export interface NativeOAuthTokens {
+  idToken?: string | null;
+  accessToken?: string | null;
+}
+
 export class DecuiseFirebaseService {
   private app: FirebaseApp | null = null;
   private auth: Auth | null = null;
   private storage: FirebaseStorage | null = null;
+  private nativeGoogleSignInHandler: (() => Promise<NativeOAuthTokens>) | null = null;
+  private nativeSignOutHandler: (() => Promise<void>) | null = null;
   public readonly isConfigured: boolean;
+
+  public setNativeAuthHandlers(handlers: {
+    googleSignIn?: () => Promise<NativeOAuthTokens>;
+    signOut?: () => Promise<void>;
+  }): void {
+    this.nativeGoogleSignInHandler = handlers.googleSignIn ?? null;
+    this.nativeSignOutHandler = handlers.signOut ?? null;
+  }
 
   constructor(config: FirebaseConfig) {
     this.isConfigured = Boolean(config.apiKey && config.projectId && !config.apiKey.startsWith('your_'));
@@ -106,6 +122,17 @@ export class DecuiseFirebaseService {
 
   public async loginWithGoogle() {
     if (!this.auth) throw new Error('Firebase Auth is not configured.');
+    if (this.isNativeCapacitor() && this.nativeGoogleSignInHandler) {
+      const tokens = await this.nativeGoogleSignInHandler();
+      if (!tokens.idToken && !tokens.accessToken) {
+        throw new Error('Google Sign-In did not return a valid token.');
+      }
+      const credential = GoogleAuthProvider.credential(
+        tokens.idToken ?? undefined,
+        tokens.accessToken ?? undefined
+      );
+      return signInWithCredential(this.auth, credential);
+    }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     if (this.isNativeCapacitor()) {
@@ -143,6 +170,13 @@ export class DecuiseFirebaseService {
   }
 
   public async logout() {
+    if (this.isNativeCapacitor() && this.nativeSignOutHandler) {
+      try {
+        await this.nativeSignOutHandler();
+      } catch {
+        // ignore native sign-out errors
+      }
+    }
     if (this.auth) {
       await signOut(this.auth);
     }

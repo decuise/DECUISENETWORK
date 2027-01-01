@@ -24,6 +24,7 @@ export const RiderLoginPage: React.FC = () => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [loginStep, setLoginStep] = useState<'email' | 'password'>('email');
   const [showCreatePopup, setShowCreatePopup] = useState(false);
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   // Shared / Login state
   const [fullName, setFullName] = useState('');
@@ -76,6 +77,7 @@ export const RiderLoginPage: React.FC = () => {
         exists: boolean;
         email: string;
         role_match?: boolean;
+        existing_portal?: string;
       }>('/api/v1/auth/check-email', {
         email: normalized,
         expected_role: 'RIDER',
@@ -84,7 +86,13 @@ export const RiderLoginPage: React.FC = () => {
       if (!res.data?.exists) {
         setShowCreatePopup(true);
       } else if (res.data.role_match === false) {
-        setError('This email is already in use with another DECuise account. Please use a different email.');
+        const portal = res.data.existing_portal;
+        setExistsPopup({
+          email: normalized,
+          message: portal
+            ? `This email is already registered as a ${portal} account. Each email can only be used on one DECuise portal. Please use a different email for Rider.`
+            : 'This email is already registered on another DECuise portal. Please use a different email for Rider.',
+        });
       } else {
         setPassword('');
         setLoginStep('password');
@@ -107,7 +115,12 @@ export const RiderLoginPage: React.FC = () => {
       await login(email, password);
       navigate('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign in failed.');
+      const msg = err instanceof Error ? err.message : 'Sign in failed.';
+      if (msg.toLowerCase().includes('already registered') || msg.toLowerCase().includes('one decuise portal')) {
+        setExistsPopup({ email: email.trim().toLowerCase(), message: msg });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -122,6 +135,26 @@ export const RiderLoginPage: React.FC = () => {
     if (!trimmedEmail || !trimmedEmail.includes('@')) return setError('Please enter a valid email address.');
     setLoading(true);
     try {
+      // Strict one-email-per-portal check BEFORE sending OTP
+      const check = await apiClient.post<{
+        exists: boolean;
+        role_match?: boolean;
+        existing_portal?: string;
+      }>('/api/v1/auth/check-email', {
+        email: trimmedEmail,
+        expected_role: 'RIDER',
+      });
+      if (check.data?.exists) {
+        const portal = check.data.existing_portal;
+        setExistsPopup({
+          email: trimmedEmail,
+          message:
+            portal && check.data.role_match === false
+              ? `This email is already registered as a ${portal} account. Each email can only be used on one DECuise portal. Please use a different email for Rider.`
+              : 'An account with this email is already created. Please sign in or use a different email address.',
+        });
+        return;
+      }
       await apiClient.post('/api/v1/auth/send-email-otp', { email: trimmedEmail });
       setResendCooldown(30);
       setNotice(`6-digit verification code sent to ${trimmedEmail}`);
@@ -278,7 +311,18 @@ export const RiderLoginPage: React.FC = () => {
       setStep(6);
     } catch (err) {
       setUploadStatus('');
-      setError(err instanceof Error ? err.message : 'Unable to submit application.');
+      const msg = err instanceof Error ? err.message : 'Unable to submit application.';
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('already registered') ||
+        lower.includes('already in use') ||
+        lower.includes('email-already-in-use') ||
+        lower.includes('one portal')
+      ) {
+        setExistsPopup({ email: email.trim().toLowerCase(), message: msg });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -570,6 +614,47 @@ export const RiderLoginPage: React.FC = () => {
                       className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
                     >
                       Create Account
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Account Already Created Popup */}
+            {existsPopup && (
+              <div
+                className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+                onClick={() => setExistsPopup(null)}
+                role="dialog"
+                aria-modal="true"
+              >
+                <div
+                  className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="w-10 h-10 rounded-full bg-orange-tint/60 text-brand-orange inline-flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[22px]">account_circle_off</span>
+                    </span>
+                    <div className="min-w-0">
+                      <h2 className="font-headline text-base font-bold text-brand-dark">
+                        Account Already Created
+                      </h2>
+                      {existsPopup.email && (
+                        <p className="font-mono text-[11px] font-semibold text-brand-dark break-all mt-0.5">
+                          {existsPopup.email}
+                        </p>
+                      )}
+                      <p className="text-xs text-muted-text mt-1 leading-relaxed">{existsPopup.message}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setExistsPopup(null)}
+                      className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
+                    >
+                      Use Another Email
                     </button>
                   </div>
                 </div>

@@ -18,6 +18,7 @@ export const PartnerLoginPage: React.FC = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showCreatePopup, setShowCreatePopup] = useState(false);
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   const checkEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,7 +30,12 @@ export const PartnerLoginPage: React.FC = () => {
     }
     setLoading(true);
     try {
-      const res = await apiClient.post<{ exists: boolean; email: string; role_match?: boolean }>(
+      const res = await apiClient.post<{
+        exists: boolean;
+        email: string;
+        role_match?: boolean;
+        existing_portal?: string;
+      }>(
         '/api/v1/auth/check-email',
         { email: normalized, expected_role: 'RESTAURANT' }
       );
@@ -37,7 +43,13 @@ export const PartnerLoginPage: React.FC = () => {
       if (!res.data?.exists) {
         setShowCreatePopup(true);
       } else if (res.data.role_match === false) {
-        setError('This email is already in use with another DECuise account. Please use a different email.');
+        const portal = res.data.existing_portal;
+        setExistsPopup({
+          email: normalized,
+          message: portal
+            ? `This email is already registered as a ${portal} account. Each email can only be used on one DECuise portal. Please use a different email for Restaurant Partner.`
+            : 'This email is already registered on another DECuise portal. Please use a different email for Restaurant Partner.',
+        });
       } else {
         setPassword('');
         setStep('password');
@@ -61,7 +73,12 @@ export const PartnerLoginPage: React.FC = () => {
       await login(email, password);
       navigate('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid email or password.');
+      const msg = err instanceof Error ? err.message : 'Invalid email or password.';
+      if (msg.toLowerCase().includes('already registered') || msg.toLowerCase().includes('one decuise portal')) {
+        setExistsPopup({ email: email.trim().toLowerCase(), message: msg });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -230,6 +247,45 @@ export const PartnerLoginPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Account Already Created Popup */}
+      {existsPopup && (
+        <div
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setExistsPopup(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-full bg-orange-tint/60 text-brand-orange inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[22px]">account_circle_off</span>
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-headline text-base font-bold text-brand-dark">Account Already Created</h2>
+                {existsPopup.email && (
+                  <p className="font-mono text-[11px] font-semibold text-brand-dark break-all mt-0.5">
+                    {existsPopup.email}
+                  </p>
+                )}
+                <p className="text-xs text-muted-text mt-1 leading-relaxed">{existsPopup.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setExistsPopup(null)}
+                className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
+              >
+                Use Another Email
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -254,23 +310,37 @@ export const PartnerRegisterPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [doneMsg, setDoneMsg] = useState('');
+  const [existsPopup, setExistsPopup] = useState<{ email?: string; message: string } | null>(null);
 
   const sendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     if (fullName.trim().length < 2) return setError('Please enter your full name.');
     if (!isValidEmail(email)) return setError('Please enter a valid email address.');
+    const normalized = email.trim().toLowerCase();
     setLoading(true);
     try {
-      const check = await apiClient.post<{ exists: boolean }>('/api/v1/auth/check-email', {
-        email: email.trim().toLowerCase(),
+      const check = await apiClient.post<{
+        exists: boolean;
+        role_match?: boolean;
+        existing_portal?: string;
+      }>('/api/v1/auth/check-email', {
+        email: normalized,
+        expected_role: 'RESTAURANT',
       });
       if (check.data?.exists) {
-        setError('This email is already registered. Please sign in or use a different email.');
+        const portal = check.data.existing_portal;
+        setExistsPopup({
+          email: normalized,
+          message:
+            portal && check.data.role_match === false
+              ? `This email is already registered as a ${portal} account. Each email can only be used on one DECuise portal. Please use a different email.`
+              : 'An account with this email is already created. Please sign in or use a different email address.',
+        });
         return;
       }
       await apiClient.post('/api/v1/auth/send-email-otp', {
-        email: email.trim().toLowerCase(),
+        email: normalized,
       });
       setStep(2);
     } catch (err) {
@@ -331,7 +401,23 @@ export const PartnerRegisterPage: React.FC = () => {
       setStep(5);
     } catch (err) {
       await firebaseService.logout().catch(() => {});
-      setError(err instanceof Error ? err.message : 'Unable to create partner account.');
+      const msg = err instanceof Error ? err.message : 'Unable to create partner account.';
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('already registered') ||
+        lower.includes('already in use') ||
+        lower.includes('email-already-in-use') ||
+        lower.includes('one portal')
+      ) {
+        setExistsPopup({
+          email: email.trim().toLowerCase(),
+          message: lower.includes('email-already-in-use')
+            ? 'This email is already registered with another DECuise account. Each email can only be used on one portal.'
+            : msg,
+        });
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -598,6 +684,44 @@ export const PartnerRegisterPage: React.FC = () => {
           }}
           onClose={() => setShowMapPicker(false)}
         />
+      )}
+
+      {existsPopup && (
+        <div
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setExistsPopup(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-full bg-orange-tint/60 text-brand-orange inline-flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[22px]">account_circle_off</span>
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-headline text-base font-bold text-brand-dark">Account Already Created</h2>
+                {existsPopup.email && (
+                  <p className="font-mono text-[11px] font-semibold text-brand-dark break-all mt-0.5">
+                    {existsPopup.email}
+                  </p>
+                )}
+                <p className="text-xs text-muted-text mt-1 leading-relaxed">{existsPopup.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setExistsPopup(null)}
+                className="px-5 py-2 rounded-full bg-brand-orange text-white font-label text-xs font-bold hover:opacity-95"
+              >
+                Use Another Email
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

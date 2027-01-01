@@ -105,7 +105,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!u || (u.role !== 'RESTAURANT_OWNER' && u.role !== 'RESTAURANT_STAFF')) {
         await firebaseService.logout().catch(() => {});
         storeUser(null);
-        throw new Error('This account is not a DECuise Restaurant Partner account.');
+        const portalName =
+          u?.role === 'CUSTOMER'
+            ? 'Customer'
+            : u?.role === 'RIDER'
+              ? 'Rider'
+              : u?.role
+                ? 'Admin'
+                : 'another DECuise';
+        throw new Error(
+          `This email is already registered as a ${portalName} account. Each email can only be used on one DECuise portal.`
+        );
       }
       storeUser(u);
       setUser(u);

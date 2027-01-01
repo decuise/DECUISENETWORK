@@ -11,6 +11,7 @@ interface CartContextValue {
   restaurantName: string | null;
   items: LocalCartItem[];
   addItem: (restaurantId: string, restaurantName: string, item: LocalCartItem) => void;
+  replaceCart: (restaurantId: string, restaurantName: string, nextItems: LocalCartItem[]) => void;
   updateQty: (index: number, quantity: number) => void;
   removeItem: (index: number) => void;
   clearCart: () => void;
@@ -31,6 +32,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setRestaurantId(restId);
     setRestaurantName(restName);
+  };
+
+  const replaceCart = (restId: string, restName: string, nextItems: LocalCartItem[]) => {
+    setRestaurantId(nextItems.length > 0 ? restId : null);
+    setRestaurantName(nextItems.length > 0 ? restName : null);
+    setItems(nextItems);
   };
 
   const updateQty = (index: number, quantity: number) => {
@@ -59,7 +66,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <CartContext.Provider value={{ restaurantId, restaurantName, items, addItem, updateQty, removeItem, clearCart }}>
+    <CartContext.Provider
+      value={{ restaurantId, restaurantName, items, addItem, replaceCart, updateQty, removeItem, clearCart }}
+    >
       {children}
     </CartContext.Provider>
   );

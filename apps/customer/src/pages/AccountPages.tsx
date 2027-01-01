@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { NotificationItem, Order, PaymentRecord, Restaurant, SupportTicket, UserAddress } from '@decuise/shared-types';
+import { MenuItem, NotificationItem, Order, PaymentRecord, Restaurant, SupportTicket, UserAddress } from '@decuise/shared-types';
 import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
 import { DetectedLocation, useLocationContext } from '../context/LocationContext';
 import { AddressPickerMap } from '../components/OsmMap';
 
@@ -1832,45 +1833,1065 @@ export const AddressesPage: React.FC = () => {
   );
 };
 
+interface FavouriteEntry {
+  id: string;
+  target_type: string;
+  target_id: string;
+  created_at?: string;
+}
+
+interface SavedMenuItem extends MenuItem {
+  restaurant_name?: string;
+}
+
+type FavouriteSort = 'RECENT' | 'RATING' | 'FASTEST';
+type FavouriteScope = 'ALL' | 'RESTAURANTS' | 'DISHES';
+
 export const FavouritesPage: React.FC = () => {
   const navigate = useNavigate();
-  const [favs, setFavs] = useState<Array<{ id: string; target_type: string; target_id: string }>>([]);
+  const { addItem } = useCart();
+  const [favs, setFavs] = useState<FavouriteEntry[]>([]);
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [savedItemsMap, setSavedItemsMap] = useState<Record<string, SavedMenuItem>>({});
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [scope, setScope] = useState<FavouriteScope>('ALL');
+  const [openOnly, setOpenOnly] = useState(false);
+  const [selectedCuisine, setSelectedCuisine] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<FavouriteSort>('RECENT');
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
+  const [undoToast, setUndoToast] = useState<{
+    targetType: 'RESTAURANT' | 'MENU_ITEM';
+    targetId: string;
+    label: string;
+    entry: FavouriteEntry;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    Promise.all([
-      apiClient.get<Array<{ id: string; target_type: string; target_id: string }>>('/api/v1/customers/favourites'),
-      apiClient.get<Restaurant[]>('/api/v1/restaurants'),
-    ]).then(([fRes, rRes]) => {
-      setFavs(fRes.data ?? []);
-      setRestaurants(rRes.data ?? []);
-    });
+  const loadFavourites = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setErrorMsg(null);
+    try {
+      const [fRes, rRes] = await Promise.all([
+        apiClient.get<FavouriteEntry[]>('/api/v1/customers/favourites'),
+        apiClient.get<Restaurant[]>('/api/v1/restaurants'),
+      ]);
+      const favList = fRes.data ?? [];
+      const restList = rRes.data ?? [];
+      setFavs(favList);
+      setRestaurants(restList);
+
+      const savedDishIds = favList
+        .filter((f) => f.target_type === 'MENU_ITEM')
+        .map((f) => f.target_id);
+
+      if (savedDishIds.length > 0) {
+        const restNameById = new Map(restList.map((r) => [r.id, r.name]));
+        const nextDishMap: Record<string, SavedMenuItem> = {};
+        const needed = new Set(savedDishIds);
+
+        try {
+          const searchRes = await apiClient.get<SavedMenuItem[]>('/api/v1/menu/search', { q: '' });
+          for (const item of searchRes.data ?? []) {
+            if (needed.has(item.id)) {
+              nextDishMap[item.id] = {
+                ...item,
+                variants: item.variants ?? [],
+                addons: item.addons ?? [],
+                restaurant_name: item.restaurant_name || restNameById.get(item.restaurant_id),
+              };
+            }
+          }
+        } catch {
+          // fall through to restaurant menu fallback
+        }
+
+        const missingIds = savedDishIds.filter((id) => !nextDishMap[id]);
+        if (missingIds.length > 0 && restList.length > 0) {
+          const menuResults = await Promise.allSettled(
+            restList.slice(0, 12).map((r) =>
+              apiClient
+                .get<{ items: MenuItem[] }>(`/api/v1/restaurants/${r.id}/menu`)
+                .then((res) => ({ restaurant: r, items: res.data?.items ?? [] }))
+            )
+          );
+          for (const result of menuResults) {
+            if (result.status !== 'fulfilled') continue;
+            for (const item of result.value.items) {
+              if (needed.has(item.id) && !nextDishMap[item.id]) {
+                nextDishMap[item.id] = {
+                  ...item,
+                  variants: item.variants ?? [],
+                  addons: item.addons ?? [],
+                  restaurant_name: result.value.restaurant.name,
+                };
+              }
+            }
+          }
+        }
+
+        setSavedItemsMap(nextDishMap);
+      } else {
+        setSavedItemsMap({});
+      }
+    } catch {
+      setErrorMsg('Unable to load your saved favourites right now.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
-  const favRests = restaurants.filter((r) => favs.some((f) => f.target_type === 'RESTAURANT' && f.target_id === r.id));
+  useEffect(() => {
+    void loadFavourites(false);
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    };
+  }, [loadFavourites]);
+
+  const favOrderIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    favs.forEach((f, idx) => {
+      if (f.target_type === 'RESTAURANT') map.set(f.target_id, idx);
+    });
+    return map;
+  }, [favs]);
+
+  const favDishOrderIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    favs.forEach((f, idx) => {
+      if (f.target_type === 'MENU_ITEM') map.set(f.target_id, idx);
+    });
+    return map;
+  }, [favs]);
+
+  const favRests = useMemo(() => {
+    return restaurants
+      .filter((r) => favOrderIndex.has(r.id))
+      .sort((a, b) => (favOrderIndex.get(a.id) ?? 999) - (favOrderIndex.get(b.id) ?? 999));
+  }, [restaurants, favOrderIndex]);
+
+  const favDishes = useMemo(() => {
+    return Object.values(savedItemsMap)
+      .filter((item) => favDishOrderIndex.has(item.id))
+      .sort((a, b) => (favDishOrderIndex.get(a.id) ?? 999) - (favDishOrderIndex.get(b.id) ?? 999));
+  }, [savedItemsMap, favDishOrderIndex]);
+
+  const totalSavedCount = favRests.length + favDishes.length;
+  const openFavCount = useMemo(() => favRests.filter((r) => r.is_open).length, [favRests]);
+
+  const topCuisines = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of favRests) {
+      for (const c of r.cuisine_types ?? []) {
+        const clean = c.trim();
+        if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([name]) => name);
+  }, [favRests]);
+
+  const filteredFavs = useMemo(() => {
+    if (scope === 'DISHES') return [];
+    const q = searchQuery.trim().toLowerCase();
+    const list = favRests.filter((r) => {
+      if (openOnly && !r.is_open) return false;
+      if (selectedCuisine && !(r.cuisine_types ?? []).some((c) => c.trim().toLowerCase() === selectedCuisine.toLowerCase())) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = [r.name, r.city, r.address_line1, ...(r.cuisine_types ?? [])]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (sortBy === 'RATING') {
+      return [...list].sort((a, b) => (b.rating_avg || 0) - (a.rating_avg || 0));
+    }
+    if (sortBy === 'FASTEST') {
+      return [...list].sort((a, b) => (a.estimated_prep_minutes || 99) - (b.estimated_prep_minutes || 99));
+    }
+    return list;
+  }, [favRests, scope, openOnly, selectedCuisine, searchQuery, sortBy]);
+
+  const filteredDishes = useMemo(() => {
+    if (scope === 'RESTAURANTS') return [];
+    const q = searchQuery.trim().toLowerCase();
+    const restById = new Map(restaurants.map((r) => [r.id, r]));
+    const list = favDishes.filter((d) => {
+      const parentRest = restById.get(d.restaurant_id);
+      if (openOnly && parentRest && !parentRest.is_open) return false;
+      if (selectedCuisine && parentRest) {
+        const hasCuisine = (parentRest.cuisine_types ?? []).some(
+          (c) => c.trim().toLowerCase() === selectedCuisine.toLowerCase()
+        );
+        if (!hasCuisine) return false;
+      }
+      if (!q) return true;
+      const hay = [d.name, d.description, d.restaurant_name, parentRest?.name]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+    if (sortBy === 'FASTEST') {
+      return [...list].sort((a, b) => (a.prep_time_minutes || 99) - (b.prep_time_minutes || 99));
+    }
+    return list;
+  }, [favDishes, scope, openOnly, selectedCuisine, searchQuery, sortBy, restaurants]);
+
+  const recommendedRestaurants = useMemo(() => {
+    const savedSet = new Set(favOrderIndex.keys());
+    return [...restaurants]
+      .filter((r) => !savedSet.has(r.id))
+      .sort((a, b) => {
+        if (a.is_open !== b.is_open) return a.is_open ? -1 : 1;
+        return (b.rating_avg || 0) - (a.rating_avg || 0);
+      })
+      .slice(0, 4);
+  }, [restaurants, favOrderIndex]);
+
+  const showUndoBanner = (
+    targetType: 'RESTAURANT' | 'MENU_ITEM',
+    targetId: string,
+    label: string,
+    entry: FavouriteEntry
+  ) => {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoToast({ targetType, targetId, label, entry });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+    }, 5000);
+  };
+
+  const toggleTargetFavourite = async (
+    targetType: 'RESTAURANT' | 'MENU_ITEM',
+    targetId: string,
+    label: string,
+    options?: { suppressUndo?: boolean }
+  ) => {
+    const toggleKey = `${targetType}:${targetId}`;
+    if (togglingIds[toggleKey]) return;
+    const existing = favs.find((f) => f.target_type === targetType && f.target_id === targetId);
+    const wasSaved = Boolean(existing);
+
+    setTogglingIds((prev) => ({ ...prev, [toggleKey]: true }));
+
+    if (wasSaved) {
+      setFavs((prev) => prev.filter((f) => !(f.target_type === targetType && f.target_id === targetId)));
+      if (!options?.suppressUndo && existing) {
+        showUndoBanner(targetType, targetId, label, existing);
+      }
+    } else {
+      const optimisticEntry: FavouriteEntry = {
+        id: `temp_${targetId}`,
+        target_type: targetType,
+        target_id: targetId,
+        created_at: new Date().toISOString(),
+      };
+      setFavs((prev) => [optimisticEntry, ...prev]);
+      if (undoToast?.targetId === targetId && undoToast?.targetType === targetType) {
+        setUndoToast(null);
+      }
+    }
+
+    try {
+      const res = await apiClient.post<{ favourited: boolean }>('/api/v1/customers/favourites/toggle', {
+        target_type: targetType,
+        target_id: targetId,
+      });
+      const favourited = res.data?.favourited;
+      if (favourited === false) {
+        setFavs((prev) => prev.filter((f) => !(f.target_type === targetType && f.target_id === targetId)));
+      } else if (favourited === true) {
+        setFavs((prev) => {
+          if (prev.some((f) => f.target_type === targetType && f.target_id === targetId)) return prev;
+          return [
+            {
+              id: `fav_${targetId}`,
+              target_type: targetType,
+              target_id: targetId,
+              created_at: new Date().toISOString(),
+            },
+            ...prev,
+          ];
+        });
+      }
+    } catch {
+      if (wasSaved && existing) {
+        setFavs((prev) => [existing, ...prev]);
+        setUndoToast(null);
+      } else {
+        setFavs((prev) => prev.filter((f) => !(f.target_type === targetType && f.target_id === targetId)));
+      }
+    } finally {
+      setTogglingIds((prev) => {
+        const next = { ...prev };
+        delete next[toggleKey];
+        return next;
+      });
+    }
+  };
+
+  const handleToggleFavourite = async (restaurant: Restaurant, options?: { suppressUndo?: boolean }) => {
+    await toggleTargetFavourite('RESTAURANT', restaurant.id, restaurant.name, options);
+  };
+
+  const handleToggleDishFavourite = async (dish: SavedMenuItem, options?: { suppressUndo?: boolean }) => {
+    await toggleTargetFavourite('MENU_ITEM', dish.id, dish.name, options);
+  };
+
+  const handleQuickAddDish = (dish: SavedMenuItem) => {
+    const hasCustom = (dish.variants?.length ?? 0) > 0 || (dish.addons?.length ?? 0) > 0;
+    if (hasCustom) {
+      navigate(`/restaurants/${dish.restaurant_id}`);
+      return;
+    }
+    addItem(dish.restaurant_id, dish.restaurant_name || 'Restaurant', {
+      menu_item_id: dish.id,
+      variant_id: null,
+      addon_ids: [],
+      quantity: 1,
+      instructions: null,
+      name: dish.name,
+      unit_price_minor: dish.price_minor,
+    });
+    navigate('/cart');
+  };
+
+  const hasActiveFilters = Boolean(searchQuery.trim() || openOnly || selectedCuisine || scope !== 'ALL');
 
   return (
-    <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-lg">
-      <h1 className="font-display text-headline-lg text-brand-dark mb-6">Saved Favourites</h1>
-      {favRests.length === 0 ? (
-        <div className="bg-surface-subtle border border-brand-light rounded-xl p-10 text-center">
-          <p className="font-headline text-headline-sm text-brand-dark">No saved restaurants yet</p>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="mt-4 px-5 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md"
-          >
-            Discover Restaurants
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-gutter-md">
-          {favRests.map((r) => (
-            <div key={r.id} onClick={() => navigate(`/restaurants/${r.id}`)} className="cursor-pointer bg-surface border border-brand-light rounded-xl p-gutter-md hover:border-brand-dark">
-              <h2 className="font-headline text-headline-sm text-brand-dark">{r.name}</h2>
-              <p className="font-body text-body-sm text-muted-text mt-1">{r.cuisine_types.join(' • ')}</p>
+    <div className="min-h-screen bg-surface-subtle">
+      {/* Sticky Header Band */}
+      <div className="sticky top-0 md:top-16 z-30 bg-surface/95 backdrop-blur-md border-b border-brand-light pt-[max(0.875rem,env(safe-area-inset-top))] md:pt-5 pb-3.5">
+        <div className="max-w-5xl mx-auto px-4 md:px-6 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-display text-[24px] sm:text-[28px] leading-tight font-bold text-brand-dark tracking-tight">
+                  Saved Favourites
+                </h1>
+                {!loading && totalSavedCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-tint border border-brand-orange/25 font-label text-[11px] font-bold text-brand-orange tabular-nums">
+                    <span
+                      className="material-symbols-outlined text-[13px]"
+                      style={{ fontVariationSettings: "'FILL' 1" }}
+                    >
+                      favorite
+                    </span>
+                    {totalSavedCount}
+                  </span>
+                )}
+              </div>
+              <p className="font-body text-[12px] sm:text-[13px] text-muted-text mt-0.5">
+                {loading
+                  ? 'Loading your saved kitchens & dishes…'
+                  : totalSavedCount === 0
+                    ? 'Your curated shortlist of go-to kitchens & dishes'
+                    : [
+                        favRests.length > 0
+                          ? `${favRests.length} kitchen${favRests.length === 1 ? '' : 's'}${openFavCount > 0 ? ` (${openFavCount} open)` : ''}`
+                          : null,
+                        favDishes.length > 0
+                          ? `${favDishes.length} dish${favDishes.length === 1 ? '' : 'es'}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+              </p>
             </div>
-          ))}
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void loadFavourites(true)}
+                disabled={refreshing || loading}
+                aria-label="Refresh saved favourites"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:border-brand-orange/40 hover:text-brand-orange transition-colors disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-[19px] ${refreshing ? 'animate-spin' : ''}`}>
+                  refresh
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/search')}
+                className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-full bg-brand-white border border-brand-light text-brand-dark hover:border-brand-orange/40 font-label text-[12px] font-semibold transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px] text-brand-orange">explore</span>
+                Explore
+              </button>
+            </div>
+          </div>
+
+          {/* Search, Filter Chips & Sort (shown when user has any saved items) */}
+          {!loading && totalSavedCount > 0 && (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                    search
+                  </span>
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search saved kitchens, dishes, or cuisines"
+                    className="w-full h-11 pl-10 pr-9 rounded-xl bg-surface-subtle border border-brand-light text-[13px] text-brand-dark placeholder:text-muted-text focus:bg-brand-white focus:border-brand-orange focus:ring-0 transition-colors"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full inline-flex items-center justify-center text-muted-text hover:text-brand-dark hover:bg-brand-light/60"
+                    >
+                      <span className="material-symbols-outlined text-[17px]">close</span>
+                    </button>
+                  )}
+                </div>
+
+                <label className="sr-only" htmlFor="fav-sort-select">
+                  Sort favourites
+                </label>
+                <select
+                  id="fav-sort-select"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as FavouriteSort)}
+                  className="h-11 rounded-xl bg-brand-white border border-brand-light pl-3 pr-8 text-[12px] font-label font-semibold text-brand-dark focus:border-brand-orange focus:ring-0 shrink-0"
+                >
+                  <option value="RECENT">Recent</option>
+                  <option value="RATING">Top Rated</option>
+                  <option value="FASTEST">Fastest</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScope('ALL');
+                    setOpenOnly(false);
+                    setSelectedCuisine(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                    scope === 'ALL' && !openOnly && !selectedCuisine
+                      ? 'bg-brand-dark text-brand-white shadow-sm'
+                      : 'bg-brand-white text-muted-text border border-brand-light hover:border-brand-dark/30 hover:text-brand-dark'
+                  }`}
+                >
+                  All
+                  <span
+                    className={`text-[10px] px-1.5 rounded-full tabular-nums ${
+                      scope === 'ALL' && !openOnly && !selectedCuisine
+                        ? 'bg-white/20 text-white'
+                        : 'bg-surface-subtle text-muted-text'
+                    }`}
+                  >
+                    {totalSavedCount}
+                  </span>
+                </button>
+
+                {favRests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScope(scope === 'RESTAURANTS' ? 'ALL' : 'RESTAURANTS')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                      scope === 'RESTAURANTS'
+                        ? 'bg-brand-dark text-brand-white shadow-sm'
+                        : 'bg-brand-white text-muted-text border border-brand-light hover:border-brand-dark/30 hover:text-brand-dark'
+                    }`}
+                  >
+                    Kitchens ({favRests.length})
+                  </button>
+                )}
+
+                {favDishes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setScope(scope === 'DISHES' ? 'ALL' : 'DISHES')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                      scope === 'DISHES'
+                        ? 'bg-brand-dark text-brand-white shadow-sm'
+                        : 'bg-brand-white text-muted-text border border-brand-light hover:border-brand-dark/30 hover:text-brand-dark'
+                    }`}
+                  >
+                    Dishes ({favDishes.length})
+                  </button>
+                )}
+
+                {favRests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenOnly((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                      openOnly
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'bg-brand-white text-muted-text border border-brand-light hover:border-emerald-300 hover:text-emerald-700'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${openOnly ? 'bg-white' : 'bg-emerald-500'}`} />
+                    Open Now ({openFavCount})
+                  </button>
+                )}
+
+                {topCuisines.map((cuisine) => {
+                  const active = selectedCuisine === cuisine;
+                  return (
+                    <button
+                      key={cuisine}
+                      type="button"
+                      onClick={() => setSelectedCuisine(active ? null : cuisine)}
+                      className={`inline-flex items-center px-3.5 h-9 rounded-full font-label text-[12px] font-semibold whitespace-nowrap transition-all shrink-0 ${
+                        active
+                          ? 'bg-brand-orange text-white shadow-sm'
+                          : 'bg-brand-white text-muted-text border border-brand-light hover:border-brand-orange/40 hover:text-brand-dark'
+                      }`}
+                    >
+                      {cuisine}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="max-w-5xl mx-auto px-4 md:px-6 pt-4 pb-10 flex flex-col gap-6">
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[1, 2, 3].map((k) => (
+              <div
+                key={k}
+                className="bg-brand-white border border-brand-light rounded-2xl overflow-hidden shadow-sm animate-pulse"
+              >
+                <div className="h-40 bg-surface-muted/70" />
+                <div className="p-4 flex flex-col gap-3">
+                  <div className="space-y-1.5">
+                    <div className="h-4 w-2/3 rounded bg-surface-subtle" />
+                    <div className="h-3 w-1/2 rounded bg-surface-subtle" />
+                  </div>
+                  <div className="flex gap-1.5">
+                    <div className="h-6 w-16 rounded-full bg-surface-subtle" />
+                    <div className="h-6 w-20 rounded-full bg-surface-subtle" />
+                  </div>
+                  <div className="h-10 rounded-xl bg-surface-subtle" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : errorMsg ? (
+          <div className="bg-brand-white border border-red-200 rounded-2xl p-8 text-center shadow-sm flex flex-col items-center gap-3">
+            <span className="w-14 h-14 rounded-2xl bg-red-50 text-red-600 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[28px]">cloud_off</span>
+            </span>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">Couldn&apos;t load favourites</h2>
+              <p className="font-body text-body-sm text-muted-text mt-1">{errorMsg}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadFavourites(false)}
+              className="mt-1 px-6 min-h-[44px] rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-label-md font-bold shadow-sm transition-colors"
+            >
+              Try Again
+            </button>
+          </div>
+        ) : totalSavedCount === 0 ? (
+          <>
+            {/* Compact Empty State Banner */}
+            <section className="relative overflow-hidden bg-brand-white border border-brand-light rounded-2xl p-4 sm:p-5 shadow-sm">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-12 -right-8 w-40 h-40 rounded-full bg-gradient-to-br from-[#FFE6DC]/75 to-transparent blur-2xl"
+              />
+
+              <div className="relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative shrink-0">
+                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#FA2F01] to-[#FF6A3D] text-white inline-flex items-center justify-center shadow-[0_6px_14px_rgba(250,47,1,0.22)]">
+                      <span
+                        className="material-symbols-outlined text-[22px]"
+                        style={{ fontVariationSettings: "'FILL' 1" }}
+                      >
+                        favorite
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <h2 className="font-display text-[16px] sm:text-[18px] leading-tight font-bold text-brand-dark">
+                      Build your food shortlist
+                    </h2>
+                    <p className="font-body text-[12px] text-muted-text mt-0.5 leading-snug">
+                      Tap the heart on any kitchen to jump straight to its menu anytime.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/')}
+                    className="inline-flex items-center justify-center gap-1 px-4 h-10 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-[12px] font-bold shadow-sm active:scale-[0.98] transition-all whitespace-nowrap"
+                  >
+                    <span>Discover</span>
+                    <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/orders')}
+                    className="inline-flex items-center justify-center gap-1 px-3.5 h-10 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light text-brand-dark font-label text-[12px] font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <span className="material-symbols-outlined text-[15px] text-muted-text">receipt_long</span>
+                    <span>Past Orders</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Quick-Save Discovery Shelf (lets user start saving in 1 tap!) */}
+            {recommendedRestaurants.length > 0 && (
+              <section className="flex flex-col gap-3">
+                <div className="flex items-center justify-between px-1">
+                  <div>
+                    <h3 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-brand-dark">
+                      Popular Kitchens to Save
+                    </h3>
+                    <p className="font-body text-[12px] text-muted-text mt-0.5">
+                      Tap the heart to add any of these straight to your shortlist
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/')}
+                    className="font-label text-[12px] font-semibold text-brand-orange hover:underline inline-flex items-center gap-0.5 shrink-0"
+                  >
+                    See all
+                    <span className="material-symbols-outlined text-[15px]">chevron_right</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {recommendedRestaurants.map((r) => {
+                    const thumb = r.logo_url || r.cover_url;
+                    const busy = Boolean(togglingIds[`RESTAURANT:${r.id}`]);
+                    return (
+                      <div
+                        key={r.id}
+                        className="bg-brand-white border border-brand-light hover:border-brand-orange/35 rounded-2xl p-3 flex items-center gap-3 shadow-[0_1px_4px_rgba(36,35,31,0.04)] transition-all"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/restaurants/${r.id}`)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+                        >
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt={r.name}
+                              className="w-14 h-14 rounded-xl object-cover border border-brand-light/80 shrink-0 bg-surface-subtle"
+                            />
+                          ) : (
+                            <span className="w-14 h-14 rounded-xl bg-orange-tint text-brand-orange border border-brand-orange/20 inline-flex items-center justify-center shrink-0">
+                              <span className="material-symbols-outlined text-[24px]">restaurant</span>
+                            </span>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <h4 className="font-headline text-[15px] font-bold text-brand-dark group-hover:text-brand-orange transition-colors truncate">
+                                {r.name}
+                              </h4>
+                              {!r.is_open && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-label font-semibold bg-surface-subtle text-muted-text shrink-0">
+                                  Closed
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-body text-[12px] text-muted-text truncate mt-0.5">
+                              {(r.cuisine_types ?? []).slice(0, 2).join(' · ') || r.city || 'Fresh local kitchen'}
+                            </p>
+                            <div className="flex items-center gap-2.5 mt-1 text-[11px] font-label">
+                              {r.rating_avg > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-emerald-700 font-bold">
+                                  <span
+                                    className="material-symbols-outlined text-[13px] text-amber-500"
+                                    style={{ fontVariationSettings: "'FILL' 1" }}
+                                  >
+                                    star
+                                  </span>
+                                  {r.rating_avg.toFixed(1)}
+                                </span>
+                              )}
+                              {r.estimated_prep_minutes > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-muted-text">
+                                  <span className="material-symbols-outlined text-[13px]">schedule</span>
+                                  {r.estimated_prep_minutes} min
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleFavourite(r)}
+                          aria-label={`Save ${r.name} to favourites`}
+                          className="w-11 h-11 rounded-full bg-orange-tint hover:bg-brand-orange text-brand-orange hover:text-white border border-brand-orange/20 inline-flex items-center justify-center shrink-0 active:scale-95 transition-all disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-[21px]">favorite</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </>
+        ) : filteredFavs.length === 0 && filteredDishes.length === 0 ? (
+          <div className="bg-brand-white border border-brand-light rounded-2xl p-8 text-center shadow-sm flex flex-col items-center gap-3">
+            <span className="w-14 h-14 rounded-2xl bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[28px]">filter_alt_off</span>
+            </span>
+            <div>
+              <h2 className="font-headline text-headline-sm text-brand-dark">No saved items match</h2>
+              <p className="font-body text-body-sm text-muted-text mt-1">
+                Try clearing your search or filter chips to see all {totalSavedCount} saved items.
+              </p>
+            </div>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setScope('ALL');
+                  setOpenOnly(false);
+                  setSelectedCuisine(null);
+                }}
+                className="mt-1 px-5 min-h-[44px] rounded-full bg-surface-subtle border border-brand-light hover:border-brand-dark font-label text-label-md text-brand-dark transition-colors"
+              >
+                Clear Filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-6">
+            {filteredFavs.length > 0 && (
+              <section className="flex flex-col gap-3">
+                {filteredDishes.length > 0 && (
+                  <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-muted-text px-1">
+                    Saved Restaurants ({filteredFavs.length})
+                  </h2>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredFavs.map((r) => {
+                    const cover = r.cover_url || r.logo_url || null;
+                    const logo = r.logo_url && r.logo_url !== r.cover_url ? r.logo_url : null;
+                    const busy = Boolean(togglingIds[`RESTAURANT:${r.id}`]);
+                    const cuisines = (r.cuisine_types ?? []).filter(Boolean);
+
+                    return (
+                      <article
+                        key={r.id}
+                        className="bg-brand-white border border-brand-light hover:border-brand-orange/40 rounded-2xl overflow-hidden shadow-[0_1px_4px_rgba(36,35,31,0.04)] hover:shadow-md transition-all flex flex-col"
+                      >
+                        {/* Visual Media Header */}
+                        <div className="relative h-40 bg-gradient-to-br from-[#FFF1EB] via-[#FCE6DC] to-[#F4E7E0] overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/restaurants/${r.id}`)}
+                            aria-label={`Open ${r.name} menu`}
+                            className="block w-full h-full text-left focus:outline-none"
+                          >
+                            {cover ? (
+                              <img
+                                src={cover}
+                                alt={r.name}
+                                className={`w-full h-full object-cover transition-transform duration-300 hover:scale-[1.03] ${
+                                  !r.is_open ? 'grayscale opacity-75' : ''
+                                }`}
+                              />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-brand-orange/65">
+                                <span className="material-symbols-outlined text-[40px]">restaurant</span>
+                                <span className="font-label text-[11px] uppercase tracking-wider font-semibold">
+                                  {cuisines[0] || 'Local Kitchen'}
+                                </span>
+                              </div>
+                            )}
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-black/10 to-transparent" />
+                          </button>
+
+                          {/* Open / Closed Badge */}
+                          <div className="absolute top-3 left-3 pointer-events-none">
+                            {r.is_open ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/95 backdrop-blur-sm text-emerald-700 font-label text-[11px] font-bold shadow-sm">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                Open
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-brand-dark/85 backdrop-blur-sm text-white font-label text-[11px] font-semibold shadow-sm">
+                                <span className="material-symbols-outlined text-[13px]">schedule</span>
+                                Closed
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Interactive Unsave Heart Button (44px touch target) */}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleFavourite(r);
+                            }}
+                            aria-label={`Remove ${r.name} from favourites`}
+                            className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-3 h-9 rounded-full bg-white/95 hover:bg-white text-brand-orange shadow-md font-label text-[11px] font-bold active:scale-95 transition-all disabled:opacity-60"
+                          >
+                            <span
+                              className="material-symbols-outlined text-[17px]"
+                              style={{ fontVariationSettings: "'FILL' 1" }}
+                            >
+                              favorite
+                            </span>
+                            <span>Saved</span>
+                          </button>
+
+                          {/* Bottom Overlay Meta: Rating & Prep Time */}
+                          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                            <div className="flex items-center gap-1.5">
+                              {r.rating_avg > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 text-white font-label text-[11px] font-bold shadow-sm tabular-nums">
+                                  <span
+                                    className="material-symbols-outlined text-[13px]"
+                                    style={{ fontVariationSettings: "'FILL' 1" }}
+                                  >
+                                    star
+                                  </span>
+                                  {r.rating_avg.toFixed(1)}
+                                  {r.rating_count > 0 && (
+                                    <span className="opacity-85 font-normal">({r.rating_count})</span>
+                                  )}
+                                </span>
+                              )}
+                              {r.estimated_prep_minutes > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/55 backdrop-blur-sm text-white font-label text-[11px] font-semibold tabular-nums">
+                                  <span className="material-symbols-outlined text-[13px]">schedule</span>
+                                  {r.estimated_prep_minutes} min
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Card Details */}
+                        <div className="p-4 flex flex-col gap-3 flex-1">
+                          <div className="flex items-start gap-2.5">
+                            {logo && (
+                              <img
+                                src={logo}
+                                alt=""
+                                aria-hidden="true"
+                                className="w-10 h-10 rounded-xl object-cover border border-brand-light shrink-0 bg-surface-subtle"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <h2 className="font-headline text-[16px] leading-snug font-bold text-brand-dark truncate">
+                                {r.name}
+                              </h2>
+                              <p className="font-body text-[12px] text-muted-text truncate mt-0.5 inline-flex items-center gap-1 max-w-full">
+                                <span className="material-symbols-outlined text-[14px] text-muted-text shrink-0">
+                                  location_on
+                                </span>
+                                <span className="truncate">
+                                  {[r.address_line1, r.city].filter(Boolean).join(', ') || 'Local delivery'}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Cuisine Tags */}
+                          {cuisines.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {cuisines.slice(0, 3).map((c) => (
+                                <span
+                                  key={c}
+                                  className="px-2.5 py-0.5 rounded-full bg-surface-subtle border border-brand-light/80 font-label text-[11px] text-muted-text"
+                                >
+                                  {c}
+                                </span>
+                              ))}
+                              {cuisines.length > 3 && (
+                                <span className="font-label text-[11px] text-muted-text px-1">
+                                  +{cuisines.length - 3}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Footer Row */}
+                          <div className="mt-auto pt-3 border-t border-brand-light/70 flex items-center justify-between gap-3">
+                            <span className="font-body text-[12px] text-muted-text tabular-nums">
+                              {r.min_order_minor > 0 ? `Min ${formatMoney(r.min_order_minor)}` : 'No min order'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/restaurants/${r.id}`)}
+                              className="inline-flex items-center justify-center gap-1 px-4 min-h-[40px] rounded-xl bg-brand-orange hover:bg-orange-hover text-white font-label text-[12px] font-bold shadow-sm active:scale-[0.98] transition-all"
+                            >
+                              <span>View Menu</span>
+                              <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Saved Food Items Section */}
+            {filteredDishes.length > 0 && (
+              <section className="flex flex-col gap-3">
+                <h2 className="font-label text-[11px] font-bold uppercase tracking-[0.12em] text-muted-text px-1">
+                  Saved Dishes ({filteredDishes.length})
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {filteredDishes.map((dish) => {
+                    const busy = Boolean(togglingIds[`MENU_ITEM:${dish.id}`]);
+                    return (
+                      <article
+                        key={dish.id}
+                        className="bg-brand-white border border-brand-light hover:border-brand-orange/35 rounded-2xl p-3.5 shadow-[0_1px_4px_rgba(36,35,31,0.04)] flex items-center gap-3.5 transition-all"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/restaurants/${dish.restaurant_id}`)}
+                          className="w-20 h-20 rounded-xl overflow-hidden bg-surface-subtle border border-brand-light/80 shrink-0 flex items-center justify-center"
+                        >
+                          {dish.image_url ? (
+                            <img src={dish.image_url} alt={dish.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <span className="material-symbols-outlined text-[28px] text-muted-text">
+                              lunch_dining
+                            </span>
+                          )}
+                        </button>
+
+                        <div className="min-w-0 flex-1 flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                aria-label={dish.is_veg ? 'Veg' : 'Non-Veg'}
+                                className={`inline-flex items-center justify-center w-3.5 h-3.5 rounded-sm border shrink-0 ${
+                                  dish.is_veg ? 'border-success' : 'border-error'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    dish.is_veg ? 'bg-success' : 'bg-error'
+                                  }`}
+                                />
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/restaurants/${dish.restaurant_id}`)}
+                                className="font-body text-[11px] text-muted-text hover:text-brand-orange truncate"
+                              >
+                                {dish.restaurant_name || 'Restaurant'}
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleDishFavourite(dish)}
+                              aria-label={`Remove ${dish.name} from saved dishes`}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-tint border border-brand-orange/30 text-brand-orange font-label text-[11px] font-bold shrink-0 active:scale-95 transition-all disabled:opacity-60"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[13px]"
+                                style={{ fontVariationSettings: "'FILL' 1" }}
+                              >
+                                favorite
+                              </span>
+                              <span>Saved</span>
+                            </button>
+                          </div>
+
+                          <h3 className="font-headline text-[15px] leading-snug font-bold text-brand-dark truncate">
+                            {dish.name}
+                          </h3>
+
+                          <div className="flex items-center justify-between gap-2 mt-1">
+                            <span className="font-display text-[15px] font-bold text-brand-dark tabular-nums">
+                              {formatMoney(dish.price_minor)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAddDish(dish)}
+                              className="inline-flex items-center gap-1 px-3.5 h-8 rounded-lg bg-brand-orange hover:bg-orange-hover text-white font-label text-[11px] font-bold shadow-xs active:scale-95 transition-all"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">add_shopping_cart</span>
+                              <span>Order</span>
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Undo Unsave Toast (positioned safely above mobile bottom navigation) */}
+      {undoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-4 right-4 sm:left-auto sm:right-6 sm:w-auto sm:min-w-[320px] bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-6 z-50"
+        >
+          <div className="bg-brand-dark text-brand-white rounded-2xl px-4 py-3 shadow-xl border border-white/10 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="material-symbols-outlined text-[19px] text-brand-orange shrink-0">
+                heart_broken
+              </span>
+              <span className="font-body text-[13px] truncate">
+                Removed <strong className="font-semibold">{undoToast.label}</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const { targetType, targetId, label } = undoToast;
+                setUndoToast(null);
+                void toggleTargetFavourite(targetType, targetId, label, { suppressUndo: true });
+              }}
+              className="px-3 py-1.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-[12px] font-bold shrink-0 transition-colors"
+            >
+              Undo
+            </button>
+          </div>
         </div>
       )}
     </div>

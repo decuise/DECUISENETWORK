@@ -14,6 +14,72 @@
       },
       "oauth_client": [
         {
+          "client_id": "156174497924-liu3btpg647j6ejbo1sle9ocgvl5ftri.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.decuise.customer",
+            "certificate_hash": "99f8a4e7312a6d51c9a4d51da6ce11c2b16ea9ed"
+          }
+        },
+        {
+          "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAulCR0Jm6PcifaelEm_ApQSgyfiWdfaWI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:156174497924:android:deb53cef4a10105d87ead1",
+        "android_client_info": {
+          "package_name": "com.decuise.partner"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAulCR0Jm6PcifaelEm_ApQSgyfiWdfaWI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:156174497924:android:c51d2ef736eb99f987ead1",
+        "android_client_info": {
+          "package_name": "com.decuise.rider"
+        }
+      },
+      "oauth_client": [
+        {
           "client_id": "156174497924-ug2fknl83jtv71lr205k9aup0csv2bf6.apps.googleusercontent.com",
           "client_type": 3
         }

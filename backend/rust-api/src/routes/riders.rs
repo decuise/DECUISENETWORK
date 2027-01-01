@@ -1104,15 +1104,18 @@ pub async fn rider_register_self(mut req: Request, env: &Env) -> Result<Response
         }
 
         let email_exists = db
-            .prepare("SELECT id FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
+            .prepare("SELECT id, role FROM users WHERE LOWER(email) = ?1 OR firebase_uid = ?2 LIMIT 1")
             .bind(&[email.clone().into(), fb_uid.clone().into()])?
             .first::<HashMap<String, serde_json::Value>>(None)
             .await?;
-        if email_exists.is_some() {
+        if let Some(row) = email_exists {
+            let portal = crate::routes::auth::portal_label_for_role(&val_str(row.get("role")));
             return json_err(
                 409,
                 "EMAIL_EXISTS",
-                "This email address is already registered with another DECuise account. Please use a different email for Rider.",
+                &format!(
+                    "This email is already registered as a {portal} account. Each email can only be used for one portal."
+                ),
             );
         }
     }

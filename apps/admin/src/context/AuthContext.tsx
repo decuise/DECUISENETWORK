@@ -36,6 +36,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.data && ADMIN_ROLES.has(res.data.role)) {
         setUser(res.data);
       } else {
+        await firebaseService.logout().catch(() => {});
         setUser(null);
         if (throwOnError) throw new Error(`Account role "${res.data?.role || 'UNKNOWN'}" is not authorized for Admin.`);
       }

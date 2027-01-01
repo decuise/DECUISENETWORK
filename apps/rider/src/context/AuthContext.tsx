@@ -126,7 +126,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await apiClient.get<User>('/api/v1/auth/me');
       if (!res.data || res.data.role !== 'RIDER') {
         await firebaseService.logout().catch(() => {});
-        throw new Error('This account is not a DECuise Rider account.');
+        const portalName =
+          res.data?.role === 'CUSTOMER'
+            ? 'Customer'
+            : res.data?.role === 'RESTAURANT_OWNER' || res.data?.role === 'RESTAURANT_STAFF'
+              ? 'Restaurant Partner'
+              : res.data?.role
+                ? 'Admin'
+                : 'another DECuise';
+        throw new Error(
+          `This email is already registered as a ${portalName} account. Each email can only be used on one DECuise portal.`
+        );
       }
       storeUser(res.data);
       setUser(res.data);
@@ -138,11 +148,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const registerSelf = async (payload: RiderRegisterPayload) => {
     setRiderToken(null);
-    await firebaseService.register(payload.email.trim().toLowerCase(), payload.riderCode.trim());
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    try {
+      await firebaseService.register(normalizedEmail, payload.riderCode.trim());
+    } catch (fbErr) {
+      const msg = fbErr instanceof Error ? fbErr.message : '';
+      if (msg.toLowerCase().includes('email-already-in-use') || msg.toLowerCase().includes('already in use')) {
+        throw new Error(
+          'This email is already registered with another DECuise account. Each email can only be used on one portal.'
+        );
+      }
+      throw fbErr;
+    }
     try {
       const res = await apiClient.post<{ message?: string }>('/api/v1/auth/rider-register', {
         full_name: payload.fullName.trim(),
-        email: payload.email.trim().toLowerCase(),
+        email: normalizedEmail,
         phone: payload.phone.trim(),
         vehicle_type: payload.vehicleType,
         make_model: payload.makeModel?.trim() || '',

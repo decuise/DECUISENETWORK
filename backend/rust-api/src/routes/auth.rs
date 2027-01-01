@@ -27,6 +27,21 @@ pub async fn get_me(req: Request, env: &Env) -> Result<Response> {
     }
 }
 
+pub fn portal_label_for_role(role: &str) -> &'static str {
+    match role.trim().to_uppercase().as_str() {
+        "CUSTOMER" => "Customer",
+        "RESTAURANT_OWNER" | "RESTAURANT_STAFF" => "Restaurant Partner",
+        "RIDER" => "Rider",
+        "SUPER_ADMIN"
+        | "OPERATIONS_ADMIN"
+        | "RESTAURANT_MANAGER"
+        | "RIDER_MANAGER"
+        | "FINANCE_ADMIN"
+        | "SUPPORT_ADMIN" => "Admin",
+        _ => "DECuise",
+    }
+}
+
 /// Public customer self-registration (never grants restaurant, rider, or admin roles).
 pub async fn register_customer(mut req: Request, env: &Env) -> Result<Response> {
     let auth_header = match req.headers().get("Authorization").ok().flatten() {
@@ -52,20 +67,44 @@ pub async fn register_customer(mut req: Request, env: &Env) -> Result<Response> 
         return json_err(400, "VALIDATION_ERROR", "Full name and email are required");
     }
 
+    let email = token_email
+        .unwrap_or_else(|| body.email.trim().to_lowercase())
+        .trim()
+        .to_lowercase();
+
     let db = get_d1(env)?;
     let existing = db
-        .prepare("SELECT id, email, full_name, role, status FROM users WHERE firebase_uid = ?1 OR email = ?2 LIMIT 1")
-        .bind(&[firebase_uid.clone().into(), body.email.trim().to_lowercase().into()])?
+        .prepare("SELECT id, firebase_uid, email, full_name, role, status FROM users WHERE firebase_uid = ?1 OR LOWER(email) = ?2 LIMIT 1")
+        .bind(&[firebase_uid.clone().into(), email.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
 
     if let Some(row) = existing {
+        let existing_role = val_str(row.get("role"));
+        let existing_uid = val_str(row.get("firebase_uid"));
+        if existing_role != "CUSTOMER" {
+            let portal = portal_label_for_role(&existing_role);
+            return json_err(
+                409,
+                "EMAIL_EXISTS",
+                &format!(
+                    "This email is already registered as a {portal} account. Each email can only be used for one portal."
+                ),
+            );
+        }
+        if existing_uid != firebase_uid {
+            return json_err(
+                409,
+                "EMAIL_EXISTS",
+                "This email is already registered with another DECuise account.",
+            );
+        }
         return json_ok(
             serde_json::json!({
                 "id": val_str(row.get("id")),
                 "email": val_str(row.get("email")),
                 "full_name": val_str(row.get("full_name")),
-                "role": val_str(row.get("role")),
+                "role": existing_role,
                 "status": val_str(row.get("status"))
             }),
             200,
@@ -74,7 +113,6 @@ pub async fn register_customer(mut req: Request, env: &Env) -> Result<Response> 
 
     let user_id = new_id("usr");
     let now = now_utc();
-    let email = token_email.unwrap_or_else(|| body.email.trim().to_lowercase());
 
     db.prepare(
         "INSERT INTO users (id, firebase_uid, email, phone, full_name, role, status, email_verified, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 'CUSTOMER', 'ACTIVE', ?6, ?7, ?7)"
@@ -205,6 +243,7 @@ pub async fn check_email_exists(mut req: Request, env: &Env) -> Result<Response>
         );
     };
     let actual_role = val_str(r.get("role")).to_uppercase();
+    let existing_portal = portal_label_for_role(&actual_role);
     let role_match = match body
         .expected_role
         .as_deref()
@@ -216,11 +255,25 @@ pub async fn check_email_exists(mut req: Request, env: &Env) -> Result<Response>
             actual_role == "RESTAURANT_OWNER" || actual_role == "RESTAURANT_STAFF"
         }
         Some("CUSTOMER") => actual_role == "CUSTOMER",
+        Some("ADMIN") => matches!(
+            actual_role.as_str(),
+            "SUPER_ADMIN"
+                | "OPERATIONS_ADMIN"
+                | "RESTAURANT_MANAGER"
+                | "RIDER_MANAGER"
+                | "FINANCE_ADMIN"
+                | "SUPPORT_ADMIN"
+        ),
         Some(other) if !other.is_empty() => actual_role == other,
         _ => true,
     };
     json_ok(
-        serde_json::json!({ "exists": true, "email": email, "role_match": role_match }),
+        serde_json::json!({
+            "exists": true,
+            "email": email,
+            "role_match": role_match,
+            "existing_portal": existing_portal
+        }),
         200,
     )
 }

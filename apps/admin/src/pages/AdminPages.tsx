@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AuditLog,
@@ -4666,45 +4666,1112 @@ export const AdminAuditLogsPage: React.FC = () => {
   );
 };
 
-export const AdminCustomersPage: React.FC = () => {
-  const [customers, setCustomers] = useState<Array<Record<string, unknown>>>([]);
-  const load = () => apiClient.get<Array<Record<string, unknown>>>('/api/v1/admin/customers').then((r) => setCustomers(r.data ?? []));
-  useEffect(() => { void load(); }, []);
+interface AdminCustomerRow {
+  id: string;
+  email: string;
+  phone?: string | null;
+  full_name: string;
+  status: string;
+  email_verified?: number | boolean;
+  created_at?: string;
+}
 
-  const toggleStatus = async (id: string, current: string) => {
-    const next = current === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
-    await apiClient.put(`/api/v1/admin/customers/${id}`, { status: next });
-    await load();
+type CustomerFilterTab = 'ALL' | 'ACTIVE' | 'SUSPENDED' | 'VERIFIED' | 'UNVERIFIED';
+type CustomerSortKey = 'NEWEST' | 'SPEND' | 'ORDERS' | 'NAME';
+
+export const AdminCustomersPage: React.FC = () => {
+  const [customers, setCustomers] = useState<AdminCustomerRow[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterTab, setFilterTab] = useState<CustomerFilterTab>('ALL');
+  const [sortBy, setSortBy] = useState<CustomerSortKey>('NEWEST');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{ customer: AdminCustomerRow; nextStatus: 'ACTIVE' | 'SUSPENDED' } | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = (tone: 'success' | 'error', text: string) => {
+    setToast({ tone, text });
+    window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3500);
   };
 
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setErrorMsg(null);
+
+    try {
+      const [cRes, oRes, tRes] = await Promise.allSettled([
+        apiClient.get<AdminCustomerRow[]>('/api/v1/admin/customers'),
+        apiClient.get<Order[]>('/api/v1/orders'),
+        apiClient.get<SupportTicket[]>('/api/v1/admin/support'),
+      ]);
+
+      if (cRes.status === 'rejected') {
+        throw cRes.reason;
+      }
+
+      setCustomers(cRes.value.data ?? []);
+      if (oRes.status === 'fulfilled') setOrders(oRes.value.data ?? []);
+      if (tRes.status === 'fulfilled') setTickets(tRes.value.data ?? []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load customer accounts.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  const metricsByCustomer = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        orders: Order[];
+        deliveredCount: number;
+        cancelledCount: number;
+        spendMinor: number;
+        lastOrderAt: string | null;
+        tickets: SupportTicket[];
+        openTickets: number;
+      }
+    >();
+
+    const ensure = (uid: string) => {
+      let entry = map.get(uid);
+      if (!entry) {
+        entry = {
+          orders: [],
+          deliveredCount: 0,
+          cancelledCount: 0,
+          spendMinor: 0,
+          lastOrderAt: null,
+          tickets: [],
+          openTickets: 0,
+        };
+        map.set(uid, entry);
+      }
+      return entry;
+    };
+
+    for (const o of orders) {
+      if (!o.customer_id) continue;
+      const e = ensure(o.customer_id);
+      e.orders.push(o);
+      if (o.status === 'DELIVERED') e.deliveredCount += 1;
+      if (o.status === 'CANCELLED') e.cancelledCount += 1;
+      if (o.status !== 'CANCELLED') e.spendMinor += Number(o.total_minor || 0);
+      if (!e.lastOrderAt || (o.created_at && o.created_at > e.lastOrderAt)) {
+        e.lastOrderAt = o.created_at || e.lastOrderAt;
+      }
+    }
+
+    for (const t of tickets) {
+      if (!t.user_id) continue;
+      const e = ensure(t.user_id);
+      e.tickets.push(t);
+      if (t.status === 'OPEN' || t.status === 'IN_PROGRESS') e.openTickets += 1;
+    }
+
+    return map;
+  }, [orders, tickets]);
+
+  const isVerified = (c: AdminCustomerRow) =>
+    c.email_verified === true || c.email_verified === 1 || String(c.email_verified) === '1';
+
+  const summary = useMemo(() => {
+    const nowMs = Date.now();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    let active = 0;
+    let suspended = 0;
+    let verified = 0;
+    let newLast7d = 0;
+    let totalSpendMinor = 0;
+    let orderingCustomers = 0;
+
+    for (const c of customers) {
+      const st = String(c.status || 'ACTIVE').toUpperCase();
+      if (st === 'ACTIVE') active += 1;
+      if (st === 'SUSPENDED') suspended += 1;
+      if (isVerified(c)) verified += 1;
+      if (c.created_at) {
+        const ts = Date.parse(c.created_at);
+        if (!Number.isNaN(ts) && nowMs - ts <= sevenDaysMs) newLast7d += 1;
+      }
+      const m = metricsByCustomer.get(c.id);
+      if (m && m.orders.length > 0) {
+        orderingCustomers += 1;
+        totalSpendMinor += m.spendMinor;
+      }
+    }
+
+    return {
+      total: customers.length,
+      active,
+      suspended,
+      verified,
+      unverified: Math.max(0, customers.length - verified),
+      newLast7d,
+      totalSpendMinor,
+      orderingCustomers,
+    };
+  }, [customers, metricsByCustomer]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = customers.filter((c) => {
+      const st = String(c.status || 'ACTIVE').toUpperCase();
+      if (filterTab === 'ACTIVE' && st !== 'ACTIVE') return false;
+      if (filterTab === 'SUSPENDED' && st !== 'SUSPENDED') return false;
+      if (filterTab === 'VERIFIED' && !isVerified(c)) return false;
+      if (filterTab === 'UNVERIFIED' && isVerified(c)) return false;
+      if (!q) return true;
+      return (
+        (c.full_name || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
+        (c.id || '').toLowerCase().includes(q)
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'NAME') {
+        return (a.full_name || '').localeCompare(b.full_name || '');
+      }
+      if (sortBy === 'SPEND') {
+        const sa = metricsByCustomer.get(a.id)?.spendMinor ?? 0;
+        const sb = metricsByCustomer.get(b.id)?.spendMinor ?? 0;
+        return sb - sa;
+      }
+      if (sortBy === 'ORDERS') {
+        const oa = metricsByCustomer.get(a.id)?.orders.length ?? 0;
+        const ob = metricsByCustomer.get(b.id)?.orders.length ?? 0;
+        return ob - oa;
+      }
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+  }, [customers, filterTab, searchQuery, sortBy, metricsByCustomer]);
+
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === selectedId) ?? null,
+    [customers, selectedId]
+  );
+
+  const executeStatusChange = async () => {
+    if (!confirmTarget) return;
+    const { customer, nextStatus } = confirmTarget;
+    setUpdatingId(customer.id);
+    try {
+      await apiClient.put(`/api/v1/admin/customers/${customer.id}`, { status: nextStatus });
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === customer.id ? { ...c, status: nextStatus } : c))
+      );
+      setConfirmTarget(null);
+      showToast(
+        'success',
+        nextStatus === 'SUSPENDED'
+          ? `${customer.full_name || customer.email} has been suspended.`
+          : `${customer.full_name || customer.email} has been reactivated.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to update customer status.');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard?.writeText(text).then(
+      () => showToast('success', `${label} copied to clipboard.`),
+      () => {}
+    );
+  };
+
+  const exportCsv = () => {
+    const header = ['Customer ID', 'Full Name', 'Email', 'Phone', 'Status', 'Email Verified', 'Orders', 'Delivered', 'Lifetime Spend (INR)', 'Joined'];
+    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const rows = filteredCustomers.map((c) => {
+      const m = metricsByCustomer.get(c.id);
+      const spendInr = ((m?.spendMinor ?? 0) / 100).toFixed(2);
+      return [
+        c.id,
+        c.full_name || '',
+        c.email || '',
+        c.phone || '',
+        String(c.status || 'ACTIVE').toUpperCase(),
+        isVerified(c) ? 'Yes' : 'No',
+        m?.orders.length ?? 0,
+        m?.deliveredCount ?? 0,
+        spendInr,
+        c.created_at || '',
+      ]
+        .map(escape)
+        .join(',');
+    });
+    const csv = [header.map(escape).join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `decuise-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('success', `Exported ${filteredCustomers.length} customer record${filteredCustomers.length === 1 ? '' : 's'}.`);
+  };
+
+  const getInitials = (name?: string, email?: string) => {
+    const source = (name || email || 'C').trim();
+    const parts = source.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return source.slice(0, 2).toUpperCase();
+  };
+
+  const formatJoinedDate = (iso?: string) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const formatRelativeDays = (iso?: string) => {
+    if (!iso) return '';
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) return '';
+    const diffDays = Math.floor((Date.now() - ts) / (24 * 60 * 60 * 1000));
+    if (diffDays <= 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 30) return `${diffDays}d ago`;
+    return `${Math.floor(diffDays / 30)}mo ago`;
+  };
+
+  const statusPillClass = (status: string) => {
+    switch (status.toUpperCase()) {
+      case 'ACTIVE':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      case 'SUSPENDED':
+        return 'bg-rose-50 text-rose-700 border-rose-200';
+      case 'PENDING':
+        return 'bg-amber-50 text-amber-700 border-amber-200';
+      default:
+        return 'bg-slate-100 text-slate-600 border-slate-200';
+    }
+  };
+
+  const filterTabs: Array<{ key: CustomerFilterTab; label: string; count: number }> = [
+    { key: 'ALL', label: 'All', count: summary.total },
+    { key: 'ACTIVE', label: 'Active', count: summary.active },
+    { key: 'SUSPENDED', label: 'Suspended', count: summary.suspended },
+    { key: 'VERIFIED', label: 'Verified', count: summary.verified },
+    ...(summary.unverified > 0
+      ? [{ key: 'UNVERIFIED' as CustomerFilterTab, label: 'Unverified', count: summary.unverified }]
+      : []),
+  ];
+
+  const selectedMetrics = selectedCustomer ? metricsByCustomer.get(selectedCustomer.id) : undefined;
+
   return (
-    <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg overflow-x-auto">
-      <h2 className="font-headline text-headline-sm text-brand-dark mb-4">Customer Accounts</h2>
-      <table className="w-full text-left font-body text-body-sm">
-        <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-          <tr><th className="p-3">Name</th><th className="p-3">Email</th><th className="p-3">Phone</th><th className="p-3">Status</th><th className="p-3">Action</th></tr>
-        </thead>
-        <tbody>
-          {customers.map((c) => {
-            const id = String(c.id);
-            const st = String(c.status || 'ACTIVE');
-            return (
-              <tr key={id} className="border-b border-brand-light">
-                <td className="p-3 font-semibold">{String(c.full_name)}</td>
-                <td className="p-3">{String(c.email)}</td>
-                <td className="p-3">{String(c.phone || '—')}</td>
-                <td className="p-3">{st}</td>
-                <td className="p-3">
-                  <button type="button" onClick={() => void toggleStatus(id, st)} className="px-3 py-1 rounded-full bg-surface-subtle border border-brand-light font-label text-label-sm">
-                    {st === 'ACTIVE' ? 'Suspend' : 'Activate'}
+    <div className="flex flex-col gap-5">
+      {/* Top KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Total Customers
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">group</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : summary.total}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {loading ? 'Loading…' : `+${summary.newLast7d} joined last 7 days`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Active Accounts
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">check_circle</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-emerald-700 mt-2 tabular-nums">
+            {loading ? '—' : summary.active}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {loading || summary.total === 0
+              ? 'Ready to order'
+              : `${Math.round((summary.active / summary.total) * 100)}% of all accounts`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Email Verified
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-purple-tint text-brand-purple inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">verified_user</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : summary.verified}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {loading ? '—' : `${summary.unverified} pending verification`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Suspended
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">block</span>
+            </span>
+          </div>
+          <div
+            className={`font-display text-2xl font-bold mt-2 tabular-nums ${
+              summary.suspended > 0 ? 'text-rose-700' : 'text-brand-dark'
+            }`}
+          >
+            {loading ? '—' : summary.suspended}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {summary.suspended > 0 ? 'Restricted from ordering' : 'All accounts in good standing'}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Customer GMV
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">payments</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : formatMoney(summary.totalSpendMinor)}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {loading
+              ? '—'
+              : `${summary.orderingCustomers} ordering customer${summary.orderingCustomers === 1 ? '' : 's'}`}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Directory Card */}
+      <div className="bg-surface border border-brand-light rounded-2xl shadow-sm overflow-hidden">
+        {/* Directory Header & Controls */}
+        <div className="p-5 border-b border-brand-light flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="font-headline text-headline-sm text-brand-dark">Customer Directory</h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-[11px] font-semibold text-muted-text tabular-nums">
+                  {filteredCustomers.length} {filteredCustomers.length === 1 ? 'account' : 'accounts'}
+                </span>
+              </div>
+              <p className="font-body text-xs text-muted-text mt-0.5">
+                Monitor verified DECuise customer accounts, lifetime order activity, and access status.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void load(true)}
+                disabled={refreshing || loading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-xs font-semibold text-brand-dark transition-colors disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${refreshing ? 'animate-spin' : ''}`}>
+                  refresh
+                </span>
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={exportCsv}
+                disabled={loading || filteredCustomers.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-brand-dark hover:bg-brand-dark/90 text-white font-label text-xs font-semibold transition-colors disabled:opacity-40"
+              >
+                <span className="material-symbols-outlined text-[16px]">download</span>
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          {/* Search, Filter Pills & Sort */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {filterTabs.map((tab) => {
+                const active = filterTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setFilterTab(tab.key)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-label text-xs font-semibold transition-all ${
+                      active
+                        ? 'bg-brand-orange text-white shadow-xs'
+                        : 'bg-surface-subtle text-muted-text border border-brand-light hover:text-brand-dark hover:border-brand-dark/30'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 rounded-full tabular-nums ${
+                        active ? 'bg-white/20 text-white' : 'bg-surface text-muted-text'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
                   </button>
-                </td>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="relative sm:w-72">
+                <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search name, email, phone, or ID…"
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-surface-subtle border border-brand-light text-xs text-brand-dark placeholder:text-muted-text focus:bg-surface focus:border-brand-orange focus:ring-0"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">close</span>
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="Sort customers"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as CustomerSortKey)}
+                className="rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-xs font-label font-semibold text-brand-dark focus:border-brand-orange focus:ring-0"
+              >
+                <option value="NEWEST">Sort: Newest Joined</option>
+                <option value="SPEND">Sort: Highest Spend</option>
+                <option value="ORDERS">Sort: Most Orders</option>
+                <option value="NAME">Sort: Name (A–Z)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Error State */}
+        {errorMsg && (
+          <div className="m-5 p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-rose-800 text-xs font-medium">
+              <span className="material-symbols-outlined text-[20px]">error</span>
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load(false)}
+              className="px-3.5 py-1.5 rounded-full bg-rose-600 text-white font-label text-xs font-semibold shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Table Body */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-body text-body-sm border-collapse">
+            <thead className="bg-surface-subtle/80 border-b border-brand-light font-label text-[11px] font-bold text-muted-text uppercase tracking-wider">
+              <tr>
+                <th className="py-3.5 px-5">Customer</th>
+                <th className="py-3.5 px-4">Contact</th>
+                <th className="py-3.5 px-4">Orders &amp; Spend</th>
+                <th className="py-3.5 px-4">Joined</th>
+                <th className="py-3.5 px-4">Status</th>
+                <th className="py-3.5 px-5 text-right">Actions</th>
               </tr>
-            );
-          })}
-          {customers.length === 0 && <tr><td colSpan={5} className="p-6 text-center text-muted-text">No customers found.</td></tr>}
-        </tbody>
-      </table>
+            </thead>
+            <tbody className="divide-y divide-brand-light/70">
+              {loading ? (
+                [1, 2, 3, 4].map((k) => (
+                  <tr key={k} className="animate-pulse">
+                    <td className="py-4 px-5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-full bg-surface-subtle" />
+                        <div className="space-y-1.5">
+                          <div className="h-3.5 w-32 rounded bg-surface-subtle" />
+                          <div className="h-2.5 w-24 rounded bg-surface-subtle" />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="space-y-1.5">
+                        <div className="h-3.5 w-44 rounded bg-surface-subtle" />
+                        <div className="h-2.5 w-24 rounded bg-surface-subtle" />
+                      </div>
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-24 rounded bg-surface-subtle" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-20 rounded bg-surface-subtle" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-6 w-16 rounded-full bg-surface-subtle" />
+                    </td>
+                    <td className="py-4 px-5 text-right">
+                      <div className="h-8 w-28 rounded-full bg-surface-subtle ml-auto" />
+                    </td>
+                  </tr>
+                ))
+              ) : filteredCustomers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-14 px-6 text-center">
+                    <div className="flex flex-col items-center gap-2.5">
+                      <span className="w-12 h-12 rounded-2xl bg-surface-subtle text-muted-text inline-flex items-center justify-center">
+                        <span className="material-symbols-outlined text-[26px]">
+                          {customers.length === 0 ? 'group_off' : 'search_off'}
+                        </span>
+                      </span>
+                      <div className="font-headline text-base font-bold text-brand-dark">
+                        {customers.length === 0 ? 'No customer accounts yet' : 'No matching customers'}
+                      </div>
+                      <p className="font-body text-xs text-muted-text max-w-xs">
+                        {customers.length === 0
+                          ? 'When customers sign up on the DECuise Customer app, their accounts will appear here automatically.'
+                          : 'Try adjusting your search query or switching the status filter.'}
+                      </p>
+                      {customers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setFilterTab('ALL');
+                          }}
+                          className="mt-1 px-4 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark hover:border-brand-dark"
+                        >
+                          Clear Filters
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filteredCustomers.map((c) => {
+                  const st = String(c.status || 'ACTIVE').toUpperCase();
+                  const verified = isVerified(c);
+                  const m = metricsByCustomer.get(c.id);
+                  const orderCount = m?.orders.length ?? 0;
+                  const deliveredCount = m?.deliveredCount ?? 0;
+                  const spendMinor = m?.spendMinor ?? 0;
+                  const openTickets = m?.openTickets ?? 0;
+                  const busy = updatingId === c.id;
+
+                  return (
+                    <tr
+                      key={c.id}
+                      onClick={() => setSelectedId(c.id)}
+                      className="hover:bg-surface-subtle/60 transition-colors cursor-pointer group"
+                    >
+                      {/* Customer Identity */}
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-3 min-w-[200px]">
+                          <span className="w-10 h-10 rounded-full bg-gradient-to-br from-[#FA2F01] to-[#FF7A45] text-white font-display text-xs font-bold inline-flex items-center justify-center shrink-0 shadow-xs">
+                            {getInitials(c.full_name, c.email)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-headline text-[14px] font-bold text-brand-dark group-hover:text-brand-orange transition-colors truncate">
+                              {c.full_name || 'Unnamed Customer'}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="font-mono text-[11px] text-muted-text">
+                                {c.id.length > 18 ? `${c.id.slice(0, 14)}…` : c.id}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyText(c.id, 'Customer ID');
+                                }}
+                                title="Copy Customer ID"
+                                className="text-muted-text/70 hover:text-brand-orange transition-colors"
+                              >
+                                <span className="material-symbols-outlined text-[13px]">content_copy</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Contact & Verification */}
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-col gap-1 min-w-[210px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-body text-[13px] text-brand-dark truncate max-w-[220px]">
+                              {c.email}
+                            </span>
+                            {verified ? (
+                              <span
+                                title="Email verified"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 font-label text-[10px] font-bold shrink-0"
+                              >
+                                <span className="material-symbols-outlined text-[11px]">verified</span>
+                                Verified
+                              </span>
+                            ) : (
+                              <span
+                                title="Email not verified yet"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 text-amber-700 font-label text-[10px] font-semibold shrink-0"
+                              >
+                                Unverified
+                              </span>
+                            )}
+                          </div>
+                          <div className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-text">
+                            <span className="material-symbols-outlined text-[13px]">call</span>
+                            <span>{c.phone && c.phone.trim() ? c.phone : 'No phone added'}</span>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Orders & Spend */}
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-col gap-0.5 min-w-[140px]">
+                          <span className="font-headline text-[14px] font-bold text-brand-dark tabular-nums">
+                            {formatMoney(spendMinor)}
+                          </span>
+                          <div className="flex items-center gap-1.5 text-[11px] text-muted-text">
+                            <span>
+                              {orderCount === 0
+                                ? 'No orders yet'
+                                : `${orderCount} order${orderCount === 1 ? '' : 's'} · ${deliveredCount} delivered`}
+                            </span>
+                            {openTickets > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-label text-[10px] font-bold">
+                                {openTickets} ticket{openTickets === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Joined Date */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="font-body text-[13px] text-brand-dark">{formatJoinedDate(c.created_at)}</div>
+                        {c.created_at && (
+                          <div className="font-label text-[11px] text-muted-text">{formatRelativeDays(c.created_at)}</div>
+                        )}
+                      </td>
+
+                      {/* Status Badge */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-label text-[11px] font-bold ${statusPillClass(
+                            st
+                          )}`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              st === 'ACTIVE'
+                                ? 'bg-emerald-500'
+                                : st === 'SUSPENDED'
+                                  ? 'bg-rose-500'
+                                  : 'bg-amber-500'
+                            }`}
+                          />
+                          {st === 'ACTIVE' ? 'Active' : st === 'SUSPENDED' ? 'Suspended' : st}
+                        </span>
+                      </td>
+
+                      {/* Row Actions */}
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div
+                          className="inline-flex items-center justify-end gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(c.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-xs font-semibold text-brand-dark transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">visibility</span>
+                            Details
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmTarget({
+                                customer: c,
+                                nextStatus: st === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full border font-label text-xs font-bold transition-colors disabled:opacity-50 ${
+                              st === 'ACTIVE'
+                                ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-[15px]">
+                              {st === 'ACTIVE' ? 'block' : 'check_circle'}
+                            </span>
+                            {st === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Customer 360° Detail Slide-Over Drawer */}
+      {selectedCustomer && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex justify-end"
+          onClick={() => setSelectedId(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer profile details"
+        >
+          <div
+            className="w-full max-w-lg bg-surface h-full shadow-2xl border-l border-brand-light flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="p-5 border-b border-brand-light bg-brand-white flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <span className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FA2F01] to-[#FF7A45] text-white font-display text-base font-bold inline-flex items-center justify-center shrink-0 shadow-sm">
+                  {getInitials(selectedCustomer.full_name, selectedCustomer.email)}
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-headline text-lg font-bold text-brand-dark truncate">
+                      {selectedCustomer.full_name || 'Unnamed Customer'}
+                    </h3>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-label text-[10px] font-bold ${statusPillClass(
+                        String(selectedCustomer.status || 'ACTIVE')
+                      )}`}
+                    >
+                      {String(selectedCustomer.status || 'ACTIVE')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="font-mono text-[11px] text-muted-text truncate">{selectedCustomer.id}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(selectedCustomer.id, 'Customer ID')}
+                      className="text-muted-text hover:text-brand-orange"
+                      title="Copy ID"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">content_copy</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                aria-label="Close customer details"
+                className="w-9 h-9 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light inline-flex items-center justify-center text-brand-dark shrink-0"
+              >
+                <span className="material-symbols-outlined text-[19px]">close</span>
+              </button>
+            </div>
+
+            {/* Drawer Content */}
+            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5">
+              {/* 4 Mini Stats */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="rounded-xl bg-brand-white border border-brand-light p-3">
+                  <div className="font-label text-[10px] uppercase text-muted-text">Orders</div>
+                  <div className="font-display text-lg font-bold text-brand-dark mt-0.5 tabular-nums">
+                    {selectedMetrics?.orders.length ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-brand-white border border-brand-light p-3">
+                  <div className="font-label text-[10px] uppercase text-muted-text">Delivered</div>
+                  <div className="font-display text-lg font-bold text-emerald-700 mt-0.5 tabular-nums">
+                    {selectedMetrics?.deliveredCount ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-brand-white border border-brand-light p-3">
+                  <div className="font-label text-[10px] uppercase text-muted-text">Total Spend</div>
+                  <div className="font-display text-lg font-bold text-brand-dark mt-0.5 tabular-nums">
+                    {formatMoney(selectedMetrics?.spendMinor ?? 0)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-brand-white border border-brand-light p-3">
+                  <div className="font-label text-[10px] uppercase text-muted-text">Tickets</div>
+                  <div className="font-display text-lg font-bold text-brand-dark mt-0.5 tabular-nums">
+                    {selectedMetrics?.tickets.length ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {/* Account Profile Details */}
+              <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-3">
+                <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                  Account Information
+                </h4>
+                <div className="grid grid-cols-1 gap-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-text">Email</span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <a
+                        href={`mailto:${selectedCustomer.email}`}
+                        className="font-medium text-brand-dark hover:text-brand-orange truncate"
+                      >
+                        {selectedCustomer.email}
+                      </a>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-label font-bold ${
+                          isVerified(selectedCustomer)
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {isVerified(selectedCustomer) ? 'Verified' : 'Unverified'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-text">Phone</span>
+                    <span className="font-mono text-brand-dark">
+                      {selectedCustomer.phone && selectedCustomer.phone.trim() ? selectedCustomer.phone : 'Not provided'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-text">Portal Role</span>
+                    <span className="px-2 py-0.5 rounded-full bg-orange-tint text-brand-orange font-label text-[10px] font-bold">
+                      CUSTOMER (Firebase Auth)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-text">Joined</span>
+                    <span className="text-brand-dark">
+                      {selectedCustomer.created_at
+                        ? new Date(selectedCustomer.created_at).toLocaleString('en-IN')
+                        : '—'}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {/* Recent Orders */}
+              <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                    Order History ({selectedMetrics?.orders.length ?? 0})
+                  </h4>
+                </div>
+                {!selectedMetrics || selectedMetrics.orders.length === 0 ? (
+                  <p className="text-xs text-muted-text py-3 text-center bg-surface-subtle rounded-xl">
+                    This customer has not placed any orders yet.
+                  </p>
+                ) : (
+                  <div className="flex flex-col divide-y divide-brand-light/70">
+                    {selectedMetrics.orders.slice(0, 8).map((ord) => (
+                      <div key={ord.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-brand-dark">{ord.order_number}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-label font-bold ${
+                                ord.status === 'DELIVERED'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : ord.status === 'CANCELLED'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-orange-tint text-brand-orange'
+                              }`}
+                            >
+                              {ord.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-muted-text truncate mt-0.5">
+                            {ord.restaurant_name || 'Restaurant'} · {formatJoinedDate(ord.created_at)}
+                          </div>
+                        </div>
+                        <span className="font-headline text-xs font-bold text-brand-dark tabular-nums shrink-0">
+                          {formatMoney(ord.total_minor)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Support Tickets */}
+              {selectedMetrics && selectedMetrics.tickets.length > 0 && (
+                <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-2.5">
+                  <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                    Support Tickets ({selectedMetrics.tickets.length})
+                  </h4>
+                  <div className="flex flex-col divide-y divide-brand-light/70">
+                    {selectedMetrics.tickets.slice(0, 5).map((tk) => (
+                      <div key={tk.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-brand-dark truncate">{tk.subject}</div>
+                          <div className="text-[11px] text-muted-text">{formatJoinedDate(tk.created_at)}</div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-[10px] font-bold text-brand-dark shrink-0">
+                          {tk.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            {/* Drawer Action Footer */}
+            <div className="p-4 border-t border-brand-light bg-brand-white flex items-center justify-between gap-3">
+              <span className="text-[11px] text-muted-text">
+                {String(selectedCustomer.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+                  ? 'Suspending blocks ordering & API access.'
+                  : 'Reactivating restores full customer access.'}
+              </span>
+              <button
+                type="button"
+                disabled={updatingId === selectedCustomer.id}
+                onClick={() =>
+                  setConfirmTarget({
+                    customer: selectedCustomer,
+                    nextStatus:
+                      String(selectedCustomer.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+                        ? 'SUSPENDED'
+                        : 'ACTIVE',
+                  })
+                }
+                className={`px-5 py-2.5 rounded-full font-label text-xs font-bold shrink-0 transition-colors disabled:opacity-50 ${
+                  String(selectedCustomer.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+              >
+                {String(selectedCustomer.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+                  ? 'Suspend Account'
+                  : 'Reactivate Account'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Suspend / Activate Confirmation Modal */}
+      {confirmTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => !updatingId && setConfirmTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="bg-surface w-full max-w-sm rounded-3xl border border-brand-light shadow-2xl p-6 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span
+                className={`w-11 h-11 rounded-full inline-flex items-center justify-center shrink-0 ${
+                  confirmTarget.nextStatus === 'SUSPENDED'
+                    ? 'bg-rose-50 text-rose-600'
+                    : 'bg-emerald-50 text-emerald-600'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[24px]">
+                  {confirmTarget.nextStatus === 'SUSPENDED' ? 'block' : 'check_circle'}
+                </span>
+              </span>
+              <div className="min-w-0">
+                <h3 className="font-headline text-base font-bold text-brand-dark">
+                  {confirmTarget.nextStatus === 'SUSPENDED' ? 'Suspend Customer Account?' : 'Reactivate Customer Account?'}
+                </h3>
+                <p className="font-body text-xs text-muted-text mt-1 leading-relaxed">
+                  {confirmTarget.nextStatus === 'SUSPENDED' ? (
+                    <>
+                      <strong className="text-brand-dark">{confirmTarget.customer.full_name}</strong> ({confirmTarget.customer.email}) will immediately lose access to place orders or sign in to the Customer portal.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-brand-dark">{confirmTarget.customer.full_name}</strong> ({confirmTarget.customer.email}) will regain full access to the Customer portal.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(updatingId)}
+                onClick={() => setConfirmTarget(null)}
+                className="px-4 py-2 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(updatingId)}
+                onClick={() => void executeStatusChange()}
+                className={`px-5 py-2 rounded-full font-label text-xs font-bold text-white transition-colors disabled:opacity-60 ${
+                  confirmTarget.nextStatus === 'SUSPENDED'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {updatingId
+                  ? 'Updating…'
+                  : confirmTarget.nextStatus === 'SUSPENDED'
+                    ? 'Yes, Suspend'
+                    : 'Yes, Activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback Toast */}
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-[70]" role="status" aria-live="polite">
+          <div
+            className={`px-4 py-3 rounded-2xl shadow-xl border flex items-center gap-2.5 text-xs font-label font-semibold ${
+              toast.tone === 'success'
+                ? 'bg-brand-dark text-white border-white/10'
+                : 'bg-rose-600 text-white border-rose-500'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">
+              {toast.tone === 'success' ? 'check_circle' : 'error'}
+            </span>
+            <span>{toast.text}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
