@@ -1,6 +1,18 @@
 @import 'leaflet/dist/leaflet.css';
 @import '../../../packages/design-system/src/stitch.css';
 
+/* Prevent accidental pinch-to-zoom / double-tap zoom inside the app shell while keeping maps zoomable */
+html,
+body {
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior-y: contain;
+}
+.leaflet-container {
+  touch-action: none;
+}
+
 /* Hide scrollbars for mobile horizontal carousels while keeping swipe scroll */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

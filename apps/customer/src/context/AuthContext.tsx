@@ -54,6 +54,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const pendingProfileRef = useRef<{ full_name: string; phone?: string } | null>(null);
+  const authFlowInProgressRef = useRef(false);
 
   const syncUserWithBackend = async (
     fallbackName?: string,
@@ -154,6 +155,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       });
       return firebaseService.onAuthChange(async (fbUser) => {
+        if (authFlowInProgressRef.current) {
+          setLoading(false);
+          return;
+        }
         if (fbUser) {
           const pending = pendingProfileRef.current;
           await syncUserWithBackend(
@@ -177,45 +182,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Firebase Auth is not configured.');
     }
     const normalized = email.trim().toLowerCase();
-    const cred = await firebaseService.login(normalized, password);
-    await syncUserWithBackend(
-      cred.user.displayName || undefined,
-      cred.user.email || normalized,
-      undefined,
-      true
-    );
+    authFlowInProgressRef.current = true;
+    try {
+      const cred = await firebaseService.login(normalized, password);
+      await syncUserWithBackend(
+        cred.user.displayName || undefined,
+        cred.user.email || normalized,
+        undefined,
+        true
+      );
+    } finally {
+      authFlowInProgressRef.current = false;
+    }
   };
 
   const loginWithGoogle = async (): Promise<boolean> => {
     if (!firebaseService.isConfigured) {
       throw new Error('Firebase Auth is not configured.');
     }
-    const cred = await firebaseService.loginWithGoogle();
-    if (!cred) return false; // Redirect flow started on native Android
-    await syncUserWithBackend(
-      cred.user.displayName || undefined,
-      cred.user.email || undefined,
-      undefined,
-      true,
-      true
-    );
-    return true;
+    authFlowInProgressRef.current = true;
+    try {
+      const cred = await firebaseService.loginWithGoogle();
+      if (!cred) return false; // Redirect flow started on native Android
+      await syncUserWithBackend(
+        cred.user.displayName || undefined,
+        cred.user.email || undefined,
+        undefined,
+        true,
+        true
+      );
+      return true;
+    } finally {
+      authFlowInProgressRef.current = false;
+    }
   };
 
   const loginWithApple = async (): Promise<boolean> => {
     if (!firebaseService.isConfigured) {
       throw new Error('Firebase Auth is not configured.');
     }
-    const cred = await firebaseService.loginWithApple();
-    if (!cred) return false; // Redirect flow started on native Android
-    await syncUserWithBackend(
-      cred.user.displayName || undefined,
-      cred.user.email || undefined,
-      undefined,
-      true,
-      true
-    );
-    return true;
+    authFlowInProgressRef.current = true;
+    try {
+      const cred = await firebaseService.loginWithApple();
+      if (!cred) return false; // Redirect flow started on native Android
+      await syncUserWithBackend(
+        cred.user.displayName || undefined,
+        cred.user.email || undefined,
+        undefined,
+        true,
+        true
+      );
+      return true;
+    } finally {
+      authFlowInProgressRef.current = false;
+    }
   };
 
   const register = async (fullName: string, email: string, phone: string, password: string) => {
@@ -246,32 +266,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     pendingProfileRef.current = { full_name: fullName, phone };
+    authFlowInProgressRef.current = true;
     try {
-      await firebaseService.register(normalized, password);
-    } catch (fbErr) {
-      pendingProfileRef.current = null;
-      const msg = fbErr instanceof Error ? fbErr.message : '';
-      if (msg.toLowerCase().includes('email-already-in-use') || msg.toLowerCase().includes('already in use')) {
-        throw new AccountAlreadyExistsError(
-          'This email is already registered with another DECuise account. Please sign in or use a different email.',
-          undefined,
-          normalized
-        );
+      try {
+        await firebaseService.register(normalized, password);
+      } catch (fbErr) {
+        pendingProfileRef.current = null;
+        const msg = fbErr instanceof Error ? fbErr.message : '';
+        if (msg.toLowerCase().includes('email-already-in-use') || msg.toLowerCase().includes('already in use')) {
+          throw new AccountAlreadyExistsError(
+            'This email is already registered with another DECuise account. Please sign in or use a different email.',
+            undefined,
+            normalized
+          );
+        }
+        throw fbErr;
       }
-      throw fbErr;
-    }
 
-    try {
-      await apiClient.post('/api/v1/auth/register-customer', { full_name: fullName, email: normalized, phone });
-      await syncUserWithBackend(fullName, normalized, phone, true);
-    } catch (regErr) {
-      pendingProfileRef.current = null;
-      await firebaseService.logout().catch(() => {});
-      setUser(null);
-      if (regErr instanceof DecuiseApiError && regErr.code === 'EMAIL_EXISTS') {
-        throw new AccountAlreadyExistsError(regErr.message, undefined, normalized);
+      try {
+        await apiClient.post('/api/v1/auth/register-customer', { full_name: fullName, email: normalized, phone });
+        await syncUserWithBackend(fullName, normalized, phone, true);
+      } catch (regErr) {
+        pendingProfileRef.current = null;
+        await firebaseService.logout().catch(() => {});
+        setUser(null);
+        if (regErr instanceof DecuiseApiError && regErr.code === 'EMAIL_EXISTS') {
+          throw new AccountAlreadyExistsError(regErr.message, undefined, normalized);
+        }
+        throw regErr;
       }
-      throw regErr;
+    } finally {
+      authFlowInProgressRef.current = false;
     }
   };
 
