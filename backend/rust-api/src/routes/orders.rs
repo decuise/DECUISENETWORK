@@ -23,6 +23,8 @@ pub struct CartCalculateReq {
     pub items: Vec<CartItemReq>,
     pub coupon_code: Option<String>,
     pub delivery_address_id: Option<String>,
+    pub customer_latitude: Option<f64>,
+    pub customer_longitude: Option<f64>,
 }
 
 fn haversine_road_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
@@ -35,16 +37,28 @@ fn haversine_road_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     (r * c) * 1.25
 }
 
+fn parse_coord(v: Option<&serde_json::Value>) -> Option<f64> {
+    v.and_then(|val| val.as_f64().or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok())))
+}
+
 fn resolve_delivery_fee_minor(
     settings: &PlatformSettings,
     rest_row: &HashMap<String, serde_json::Value>,
     addr_row: Option<&HashMap<String, serde_json::Value>>,
+    fallback_coords: Option<(f64, f64)>,
 ) -> (i64, Option<f64>) {
     if settings.delivery_fee_per_km_minor > 0 {
-        let r_lat = rest_row.get("latitude").and_then(|v| v.as_f64());
-        let r_lng = rest_row.get("longitude").and_then(|v| v.as_f64());
-        let a_lat = addr_row.and_then(|a| a.get("latitude")).and_then(|v| v.as_f64());
-        let a_lng = addr_row.and_then(|a| a.get("longitude")).and_then(|v| v.as_f64());
+        let r_lat = parse_coord(rest_row.get("latitude"));
+        let r_lng = parse_coord(rest_row.get("longitude"));
+        let addr_lat = addr_row.and_then(|a| parse_coord(a.get("latitude")));
+        let addr_lng = addr_row.and_then(|a| parse_coord(a.get("longitude")));
+        let (a_lat, a_lng) = match (addr_lat, addr_lng) {
+            (Some(la), Some(lo)) if la != 0.0 || lo != 0.0 => (Some(la), Some(lo)),
+            _ => match fallback_coords {
+                Some((la, lo)) if la != 0.0 || lo != 0.0 => (Some(la), Some(lo)),
+                _ => (None, None),
+            },
+        };
         if let (Some(rlat), Some(rlng), Some(alat), Some(alng)) = (r_lat, r_lng, a_lat, a_lng) {
             if (rlat != 0.0 || rlng != 0.0) && (alat != 0.0 || alng != 0.0) {
                 let km = haversine_road_km(rlat, rlng, alat, alng);
@@ -293,7 +307,11 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
     let settings = load_platform_settings(&db).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
     let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
-    let (delivery_fee_minor, distance_km) = resolve_delivery_fee_minor(&settings, &rest_row, addr_row.as_ref());
+    let fallback_coords = match (body.customer_latitude, body.customer_longitude) {
+        (Some(la), Some(lo)) if la.is_finite() && lo.is_finite() => Some((la, lo)),
+        _ => None,
+    };
+    let (delivery_fee_minor, distance_km) = resolve_delivery_fee_minor(&settings, &rest_row, addr_row.as_ref(), fallback_coords);
     let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
 
     let rest_offer = resolve_discount_for_restaurant(
@@ -420,7 +438,7 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     let settings = load_platform_settings(&db).await;
     let pkg_fee = val_i64(rest_row.get("packaging_fee_minor"));
     let subtotal_preview: i64 = priced.iter().map(|i| i.line_total_minor).sum();
-    let (delivery_fee_minor, _) = resolve_delivery_fee_minor(&settings, &rest_row, Some(&addr_row));
+    let (delivery_fee_minor, _) = resolve_delivery_fee_minor(&settings, &rest_row, Some(&addr_row), None);
     let platform_fee_minor = resolve_platform_fee_minor(&settings, subtotal_preview);
 
     let rest_offer = resolve_discount_for_restaurant(

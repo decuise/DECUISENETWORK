@@ -13,6 +13,7 @@ import {
 import { formatMoney, isValidEmail } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
+import { HomeBannerCanvasEditor, HomeBannerConfig } from '../components/HomeBannerCanvasEditor';
 
 export const AdminLoginPage: React.FC = () => {
   const { login } = useAuth();
@@ -3033,6 +3034,20 @@ export const AdminOrdersAndCustomersPage: React.FC = () => {
 };
 
 
+const DEFAULT_HOME_BANNER: HomeBannerConfig = {
+  enabled: true,
+  headline: 'Craving something fresh? Order in minutes.',
+  subtitle: '',
+  badge_text: '',
+  cta_label: 'Explore Kitchens',
+  cta_target: '#featured',
+  bg_color: '#181512',
+  text_color: '#FAF7F2',
+  accent_color: '#E63E0E',
+  image_url: '',
+  canvas: null,
+};
+
 export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' | 'all' }> = ({ mode = 'all' }) => {
   const [settlements, setSettlements] = useState<RestaurantSettlement[]>([]);
   const [payouts, setPayouts] = useState<RiderPayout[]>([]);
@@ -3041,7 +3056,11 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
   const [settleQuery, setSettleQuery] = useState('');
   const [payoutFilter, setPayoutFilter] = useState<'ALL' | 'PENDING' | 'PAID'>('ALL');
   const [financeTab, setFinanceTab] = useState<'RESTAURANTS' | 'RIDERS'>('RESTAURANTS');
-  const [configTab, setConfigTab] = useState<'PAYMENTS' | 'FEES' | 'COUPONS'>('PAYMENTS');
+  const [configTab, setConfigTab] = useState<'PAYMENTS' | 'FEES' | 'COUPONS' | 'HOME_BANNER'>('PAYMENTS');
+  const [homeBanner, setHomeBanner] = useState<HomeBannerConfig>(DEFAULT_HOME_BANNER);
+  const [bannerSaving, setBannerSaving] = useState(false);
+  const [bannerMsg, setBannerMsg] = useState('');
+  const [bannerErr, setBannerErr] = useState('');
   const [settlingRestId, setSettlingRestId] = useState<string | null>(null);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [code, setCode] = useState('');
@@ -3060,15 +3079,25 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
   const [payTestErr, setPayTestErr] = useState('');
 
   const load = async () => {
-    const [finRes, setRes, coupRes] = await Promise.all([
+    const [finRes, setRes, coupRes, bannerRes] = await Promise.all([
       apiClient.get<{ settlements: RestaurantSettlement[]; payouts: RiderPayout[] }>('/api/v1/admin/finance'),
       apiClient.get<PlatformSettings>('/api/v1/admin/settings'),
       apiClient.get<Coupon[]>('/api/v1/admin/coupons'),
+      apiClient.get<HomeBannerConfig>('/api/v1/admin/home-banner').catch(() => ({ data: undefined })),
     ]);
     setSettlements(finRes.data?.settlements ?? []);
     setPayouts(finRes.data?.payouts ?? []);
     setSettings(setRes.data ?? null);
     setCoupons(coupRes.data ?? []);
+    if (bannerRes.data) {
+      setHomeBanner({
+        ...DEFAULT_HOME_BANNER,
+        ...bannerRes.data,
+        subtitle: bannerRes.data.subtitle ?? '',
+        badge_text: bannerRes.data.badge_text ?? '',
+        image_url: bannerRes.data.image_url ?? '',
+      });
+    }
   };
   useEffect(() => { void load(); }, []);
 
@@ -3193,6 +3222,7 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
                 { k: 'PAYMENTS', label: 'Payments & Gateways', icon: 'payments' },
                 { k: 'FEES', label: 'Fees & Taxes', icon: 'calculate' },
                 { k: 'COUPONS', label: `Coupons (${coupons.length})`, icon: 'local_offer' },
+                { k: 'HOME_BANNER', label: 'Home Banner', icon: 'campaign' },
               ] as const).map((t) => (
                 <button
                   key={t.k}
@@ -3809,6 +3839,38 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
                   )}
                 </section>
               </div>
+            )}
+
+            {/* TAB 4: CUSTOMER HOME BANNER (CANVA-STYLE STUDIO) */}
+            {configTab === 'HOME_BANNER' && (
+              <HomeBannerCanvasEditor
+                banner={homeBanner}
+                saving={bannerSaving}
+                message={bannerMsg}
+                error={bannerErr}
+                onSave={async (next) => {
+                  setBannerMsg('');
+                  setBannerErr('');
+                  setBannerSaving(true);
+                  try {
+                    const res = await apiClient.put<HomeBannerConfig>('/api/v1/admin/home-banner', next);
+                    if (res.data) {
+                      setHomeBanner({
+                        ...DEFAULT_HOME_BANNER,
+                        ...res.data,
+                        subtitle: res.data.subtitle ?? '',
+                        badge_text: res.data.badge_text ?? '',
+                        image_url: res.data.image_url ?? '',
+                      });
+                    }
+                    setBannerMsg('Canvas saved! Customers will see your live banner on the Home Screen.');
+                  } catch (err) {
+                    setBannerErr(err instanceof Error ? err.message : 'Failed to save home banner.');
+                  } finally {
+                    setBannerSaving(false);
+                  }
+                }}
+              />
             )}
           </div>
         );

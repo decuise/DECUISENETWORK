@@ -1021,6 +1021,134 @@ pub async fn update_platform_settings(mut req: Request, env: &Env) -> Result<Res
     json_ok(safe_resp, 200)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HomeBannerConfig {
+    #[serde(default = "default_banner_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_banner_headline")]
+    pub headline: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
+    #[serde(default = "default_banner_cta_label")]
+    pub cta_label: String,
+    #[serde(default = "default_banner_cta_target")]
+    pub cta_target: String,
+    #[serde(default = "default_banner_bg_color")]
+    pub bg_color: String,
+    #[serde(default = "default_banner_text_color")]
+    pub text_color: String,
+    #[serde(default = "default_banner_accent_color")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub canvas: Option<serde_json::Value>,
+}
+
+fn default_banner_enabled() -> bool { true }
+fn default_banner_headline() -> String { "Craving something fresh? Order in minutes.".to_string() }
+fn default_banner_cta_label() -> String { "Explore Kitchens".to_string() }
+fn default_banner_cta_target() -> String { "#featured".to_string() }
+fn default_banner_bg_color() -> String { "#181512".to_string() }
+fn default_banner_text_color() -> String { "#FAF7F2".to_string() }
+fn default_banner_accent_color() -> String { "#E63E0E".to_string() }
+
+impl Default for HomeBannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_banner_enabled(),
+            headline: default_banner_headline(),
+            subtitle: None,
+            badge_text: None,
+            cta_label: default_banner_cta_label(),
+            cta_target: default_banner_cta_target(),
+            bg_color: default_banner_bg_color(),
+            text_color: default_banner_text_color(),
+            accent_color: default_banner_accent_color(),
+            image_url: None,
+            canvas: None,
+        }
+    }
+}
+
+async fn load_home_banner(db: &D1Database) -> HomeBannerConfig {
+    let row = db
+        .prepare("SELECT value_json FROM platform_settings WHERE key = 'home_banner' LIMIT 1")
+        .first::<HashMap<String, serde_json::Value>>(None)
+        .await
+        .ok()
+        .flatten();
+    row.and_then(|r| serde_json::from_str::<HomeBannerConfig>(&val_str(r.get("value_json"))).ok())
+        .unwrap_or_default()
+}
+
+pub async fn get_public_home_banner(_req: Request, env: &Env) -> Result<Response> {
+    let db = get_d1(env)?;
+    let cfg = load_home_banner(&db).await;
+    json_ok(cfg, 200)
+}
+
+pub async fn get_admin_home_banner(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+    let db = get_d1(env)?;
+    let cfg = load_home_banner(&db).await;
+    json_ok(cfg, 200)
+}
+
+pub async fn update_admin_home_banner(mut req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_admin(&user) {
+        return json_err(s, c, &m);
+    }
+    let mut body: HomeBannerConfig = match req.json().await {
+        Ok(b) => b,
+        Err(_) => return json_err(400, "INVALID_JSON", "Invalid home banner payload"),
+    };
+    body.headline = body.headline.trim().to_string();
+    if body.headline.is_empty() {
+        if body.canvas.is_some() {
+            body.headline = default_banner_headline();
+        } else {
+            return json_err(400, "VALIDATION_ERROR", "Headline cannot be empty");
+        }
+    }
+    body.cta_label = body.cta_label.trim().to_string();
+    if body.cta_label.is_empty() {
+        body.cta_label = default_banner_cta_label();
+    }
+    body.cta_target = body.cta_target.trim().to_string();
+    if body.cta_target.is_empty() {
+        body.cta_target = default_banner_cta_target();
+    }
+    body.subtitle = body.subtitle.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    body.badge_text = body.badge_text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    body.image_url = body.image_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if body.bg_color.trim().is_empty() { body.bg_color = default_banner_bg_color(); }
+    if body.text_color.trim().is_empty() { body.text_color = default_banner_text_color(); }
+    if body.accent_color.trim().is_empty() { body.accent_color = default_banner_accent_color(); }
+
+    let db = get_d1(env)?;
+    let json_str = serde_json::to_string(&body).unwrap_or_default();
+    let now = now_utc();
+    db.prepare("INSERT INTO platform_settings (key, value_json, updated_by, updated_at) VALUES ('home_banner', ?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value_json = ?1, updated_by = ?2, updated_at = ?3")
+        .bind(&[json_str.into(), user.id.clone().into(), now.into()])?
+        .run()
+        .await?;
+    write_audit(&db, &user.id, user.role.as_str(), "UPDATE_HOME_BANNER", "PLATFORM", "home_banner", serde_json::to_value(&body).unwrap_or_default()).await;
+    json_ok(body, 200)
+}
+
 pub async fn list_coupons(req: Request, env: &Env) -> Result<Response> {
     let user = match authenticate_request(&req, env).await {
         Ok(u) => u,

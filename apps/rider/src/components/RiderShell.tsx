@@ -55,11 +55,15 @@ export const RiderShell: React.FC<{
         {children}
       </main>
 
-      {/* Mobile Bottom Navigation (4 unique tabs: Home, History, Earnings, Profile) */}
-      <nav aria-label="Rider bottom navigation" className="fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-brand-light px-2 py-2 grid grid-cols-4">
+      {/* Mobile Bottom Navigation (5 unique tabs: Home, Maps, History, Earnings, Profile) */}
+      <nav aria-label="Rider bottom navigation" className="fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-brand-light px-1 py-2 grid grid-cols-5">
         <Link to="/" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/' ? 'text-brand-orange' : 'text-muted-text'}`}>
           <span className="material-symbols-outlined text-[22px]">home</span>
           <span className="font-label text-label-sm">Home</span>
+        </Link>
+        <Link to="/map" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/map' ? 'text-brand-orange' : 'text-muted-text'}`}>
+          <span className="material-symbols-outlined text-[22px]">map</span>
+          <span className="font-label text-label-sm">Maps</span>
         </Link>
         <Link to="/history" className={`flex flex-col items-center gap-0.5 ${location.pathname === '/history' ? 'text-brand-orange' : 'text-muted-text'}`}>
           <span className="material-symbols-outlined text-[22px]">history</span>

@@ -27,6 +27,159 @@ const CATEGORY_PILLS: Array<{ label: string; cuisine: string; match?: string[]; 
 
 type SortKey = 'default' | 'rating' | 'eta';
 
+interface BannerCanvasElement {
+  id: string;
+  name?: string;
+  type: 'text' | 'button' | 'image' | 'badge' | 'shape';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  zIndex: number;
+  hidden?: boolean;
+  text?: string;
+  color?: string;
+  bgColor?: string;
+  fontSize?: number;
+  fontFamily?: 'sans' | 'display' | 'serif' | 'mono' | 'script';
+  fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold' | 'extrabold';
+  italic?: boolean;
+  underline?: boolean;
+  uppercase?: boolean;
+  letterSpacing?: number;
+  lineHeight?: number;
+  textAlign?: 'left' | 'center' | 'right';
+  textShadow?: boolean;
+  borderColor?: string;
+  borderWidth?: number;
+  borderRadius?: number;
+  opacity?: number;
+  rotation?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  ctaTarget?: string;
+  imageUrl?: string;
+  objectFit?: 'cover' | 'contain';
+  brightness?: number;
+  contrast?: number;
+  saturate?: number;
+  blur?: number;
+  grayscale?: number;
+  shapeKind?: 'rect' | 'circle' | 'line';
+  shadow?: boolean;
+  animation?: 'none' | 'fade' | 'slide-up' | 'slide-left' | 'slide-right' | 'zoom' | 'float' | 'pulse' | 'bounce' | 'spin-slow';
+  animDuration?: number;
+  animDelay?: number;
+}
+
+interface BannerCanvasData {
+  version: 1;
+  height: number;
+  borderRadius: number;
+  bgMode: 'solid' | 'gradient';
+  bgColor: string;
+  bgColor2: string;
+  gradientAngle: number;
+  bgImageUrl?: string;
+  bgImageOpacity?: number;
+  bgBlur?: number;
+  bgBrightness?: number;
+  elements: BannerCanvasElement[];
+}
+
+interface HomeBannerConfig {
+  enabled: boolean;
+  headline: string;
+  subtitle?: string | null;
+  badge_text?: string | null;
+  cta_label: string;
+  cta_target: string;
+  bg_color: string;
+  text_color: string;
+  accent_color: string;
+  image_url?: string | null;
+  canvas?: BannerCanvasData | null;
+}
+
+const CUSTOMER_BANNER_ANIM_CSS = `
+@keyframes decuiseBannerFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes decuiseBannerSlideUp { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes decuiseBannerSlideLeft { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes decuiseBannerSlideRight { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes decuiseBannerZoom { from { opacity: 0; transform: scale(0.82); } to { opacity: 1; transform: scale(1); } }
+@keyframes decuiseBannerFloat { 0%, 100% { transform: translateY(0px); } 50% { transform: translateY(-7px); } }
+@keyframes decuiseBannerPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes decuiseBannerBounce { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-8px); } 65% { transform: translateY(-3px); } }
+@keyframes decuiseBannerSpinSlow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+`;
+
+function getBannerFontCss(family?: BannerCanvasElement['fontFamily']): string {
+  switch (family) {
+    case 'display':
+      return '"Plus Jakarta Sans", system-ui, sans-serif';
+    case 'serif':
+      return 'Georgia, "Times New Roman", serif';
+    case 'mono':
+      return 'ui-monospace, SFMono-Regular, monospace';
+    case 'script':
+      return '"Brush Script MT", "Segoe Script", cursive';
+    default:
+      return 'system-ui, -apple-system, sans-serif';
+  }
+}
+
+function getBannerImgFilterCss(el: BannerCanvasElement): string | undefined {
+  const parts: string[] = [];
+  if ((el.brightness ?? 100) !== 100) parts.push(`brightness(${el.brightness}%)`);
+  if ((el.contrast ?? 100) !== 100) parts.push(`contrast(${el.contrast}%)`);
+  if ((el.saturate ?? 100) !== 100) parts.push(`saturate(${el.saturate}%)`);
+  if ((el.blur ?? 0) > 0) parts.push(`blur(${el.blur}px)`);
+  if ((el.grayscale ?? 0) > 0) parts.push(`grayscale(${el.grayscale}%)`);
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+function getBannerAnimStyle(el: BannerCanvasElement): React.CSSProperties {
+  const anim = el.animation || 'none';
+  if (anim === 'none') return {};
+  const dur = el.animDuration && el.animDuration > 0 ? el.animDuration : anim === 'float' ? 3 : anim === 'spin-slow' ? 12 : 0.7;
+  const delay = el.animDelay && el.animDelay >= 0 ? el.animDelay : 0;
+  switch (anim) {
+    case 'fade':
+      return { animation: `decuiseBannerFade ${dur}s ease-out ${delay}s both` };
+    case 'slide-up':
+      return { animation: `decuiseBannerSlideUp ${dur}s ease-out ${delay}s both` };
+    case 'slide-left':
+      return { animation: `decuiseBannerSlideLeft ${dur}s ease-out ${delay}s both` };
+    case 'slide-right':
+      return { animation: `decuiseBannerSlideRight ${dur}s ease-out ${delay}s both` };
+    case 'zoom':
+      return { animation: `decuiseBannerZoom ${dur}s cubic-bezier(0.22,1,0.36,1) ${delay}s both` };
+    case 'float':
+      return { animation: `decuiseBannerFloat ${dur}s ease-in-out ${delay}s infinite` };
+    case 'pulse':
+      return { animation: `decuiseBannerPulse ${dur}s ease-in-out ${delay}s infinite` };
+    case 'bounce':
+      return { animation: `decuiseBannerBounce ${Math.max(dur, 1.2)}s ease-in-out ${delay}s infinite` };
+    case 'spin-slow':
+      return { animation: `decuiseBannerSpinSlow ${Math.max(dur, 3)}s linear ${delay}s infinite` };
+    default:
+      return {};
+  }
+}
+
+const DEFAULT_HOME_BANNER: HomeBannerConfig = {
+  enabled: true,
+  headline: 'Craving something fresh? Order in minutes.',
+  subtitle: null,
+  badge_text: null,
+  cta_label: 'Explore Kitchens',
+  cta_target: '#featured',
+  bg_color: '#181512',
+  text_color: '#FAF7F2',
+  accent_color: '#E63E0E',
+  image_url: null,
+};
+
 const RestaurantFoodCarousel: React.FC<{
   images: string[];
   fallbackCover?: string | null;
@@ -95,7 +248,25 @@ export const HomeDiscoveryPage: React.FC = () => {
   const [rating4Plus, setRating4Plus] = useState(false);
   const [fastOnly, setFastOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>('default');
+  const [homeBanner, setHomeBanner] = useState<HomeBannerConfig>(DEFAULT_HOME_BANNER);
   const categoryScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .get<HomeBannerConfig>('/api/v1/public/home-banner')
+      .then((res) => {
+        if (!cancelled && res.data) {
+          setHomeBanner({ ...DEFAULT_HOME_BANNER, ...res.data });
+        }
+      })
+      .catch(() => {
+        // Fallback to DEFAULT_HOME_BANNER if endpoint unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const scrollCategories = (direction: 'left' | 'right') => {
     categoryScrollRef.current?.scrollBy({
@@ -297,24 +468,261 @@ export const HomeDiscoveryPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Compact Discovery Promo Strip */}
-      <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
-        <div className="bg-brand-dark text-brand-light rounded-2xl px-gutter-lg py-5 md:px-8 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-col gap-1 max-w-xl">
-            <h1 className="font-display text-headline-md md:text-headline-lg text-brand-light text-balance">
-              Craving something fresh? Order in minutes.
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => document.getElementById('featured')?.scrollIntoView({ behavior: 'smooth' })}
-            className="self-start md:self-center inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md hover:bg-orange-hover transition-colors shrink-0"
+      {/* Compact Discovery Promo Strip (Admin Canva-style Banner) */}
+      {homeBanner.enabled && homeBanner.canvas && Array.isArray(homeBanner.canvas.elements) && homeBanner.canvas.elements.length > 0 ? (
+        <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
+          <style>{CUSTOMER_BANNER_ANIM_CSS}</style>
+          <div
+            className="relative w-full overflow-hidden shadow-sm"
+            style={{
+              height: `${homeBanner.canvas.height || 170}px`,
+              borderRadius: `${homeBanner.canvas.borderRadius ?? 18}px`,
+              ...(homeBanner.canvas.bgMode === 'gradient'
+                ? {
+                    background: `linear-gradient(${homeBanner.canvas.gradientAngle ?? 135}deg, ${homeBanner.canvas.bgColor || '#181512'}, ${homeBanner.canvas.bgColor2 || '#2D241E'})`,
+                  }
+                : { backgroundColor: homeBanner.canvas.bgColor || '#181512' }),
+            }}
           >
-            <span>Explore Kitchens</span>
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_downward</span>
-          </button>
-        </div>
-      </section>
+            {homeBanner.canvas.bgImageUrl && (
+              <img
+                src={homeBanner.canvas.bgImageUrl}
+                alt=""
+                aria-hidden="true"
+                style={{
+                  opacity: homeBanner.canvas.bgImageOpacity ?? 0.35,
+                  filter:
+                    (homeBanner.canvas.bgBlur ?? 0) > 0 || (homeBanner.canvas.bgBrightness ?? 100) !== 100
+                      ? `blur(${homeBanner.canvas.bgBlur ?? 0}px) brightness(${homeBanner.canvas.bgBrightness ?? 100}%)`
+                      : undefined,
+                }}
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              />
+            )}
+
+            {homeBanner.canvas.elements
+              .filter((el) => !el.hidden)
+              .slice()
+              .sort((a, b) => a.zIndex - b.zIndex)
+              .map((el) => {
+                const handleCta = () => {
+                  const target = (el.ctaTarget || '#featured').trim();
+                  if (target.startsWith('#')) {
+                    document.getElementById(target.slice(1))?.scrollIntoView({ behavior: 'smooth' });
+                  } else if (/^https?:\/\//i.test(target)) {
+                    window.open(target, '_blank', 'noopener,noreferrer');
+                  } else {
+                    navigate(target);
+                  }
+                };
+                const flipTransform =
+                  el.flipH || el.flipV ? `scale(${el.flipH ? -1 : 1}, ${el.flipV ? -1 : 1})` : '';
+                const rotateTransform = el.rotation ? `rotate(${el.rotation}deg)` : '';
+
+                return (
+                  <div
+                    key={el.id}
+                    style={{
+                      position: 'absolute',
+                      left: `${el.x}%`,
+                      top: `${el.y}%`,
+                      width: `${el.w}%`,
+                      height: `${el.h}%`,
+                      zIndex: el.zIndex,
+                      opacity: el.opacity ?? 1,
+                      transform: `${rotateTransform} ${flipTransform}`.trim() || undefined,
+                    }}
+                  >
+                    <div className="w-full h-full" style={getBannerAnimStyle(el)}>
+                      {el.type === 'text' && (
+                        <div
+                          style={{
+                            color: el.color || '#FFFFFF',
+                            fontSize: `${el.fontSize || 20}px`,
+                            fontFamily: getBannerFontCss(el.fontFamily),
+                            textAlign: el.textAlign || 'left',
+                            fontStyle: el.italic ? 'italic' : 'normal',
+                            textDecoration: el.underline ? 'underline' : 'none',
+                            textTransform: el.uppercase ? 'uppercase' : 'none',
+                            letterSpacing: el.letterSpacing ? `${el.letterSpacing}px` : undefined,
+                            lineHeight: el.lineHeight ?? 1.15,
+                            textShadow: el.textShadow ? '0 2px 10px rgba(0,0,0,0.45)' : undefined,
+                            backgroundColor: el.bgColor || 'transparent',
+                            borderRadius: el.borderRadius ? `${el.borderRadius}px` : undefined,
+                            fontWeight:
+                              el.fontWeight === 'extrabold'
+                                ? 800
+                                : el.fontWeight === 'bold'
+                                ? 700
+                                : el.fontWeight === 'semibold'
+                                ? 600
+                                : el.fontWeight === 'medium'
+                                ? 500
+                                : 400,
+                          }}
+                          className="w-full h-full flex items-center overflow-hidden break-words px-0.5"
+                        >
+                          <span className="w-full">{el.text}</span>
+                        </div>
+                      )}
+
+                      {el.type === 'button' && (
+                        <button
+                          type="button"
+                          onClick={handleCta}
+                          style={{
+                            backgroundColor: el.bgColor || '#E63E0E',
+                            color: el.color || '#FFFFFF',
+                            borderRadius: `${el.borderRadius ?? 999}px`,
+                            border:
+                              (el.borderWidth ?? 0) > 0
+                                ? `${el.borderWidth}px solid ${el.borderColor || '#FFFFFF'}`
+                                : undefined,
+                            fontSize: `${el.fontSize || 13}px`,
+                            fontFamily: getBannerFontCss(el.fontFamily),
+                            fontWeight: el.fontWeight === 'extrabold' ? 800 : 700,
+                          }}
+                          className={`w-full h-full flex items-center justify-center px-3 hover:opacity-90 active:scale-[0.98] transition-all truncate ${
+                            el.shadow ? 'shadow-md' : ''
+                          }`}
+                        >
+                          {el.text || 'Explore'}
+                        </button>
+                      )}
+
+                      {el.type === 'badge' && (
+                        <div
+                          style={{
+                            backgroundColor: el.bgColor || '#E63E0E',
+                            color: el.color || '#FFFFFF',
+                            borderRadius: `${el.borderRadius ?? 999}px`,
+                            border:
+                              (el.borderWidth ?? 0) > 0
+                                ? `${el.borderWidth}px solid ${el.borderColor || '#FFFFFF'}`
+                                : undefined,
+                            fontSize: `${el.fontSize || 10}px`,
+                            fontWeight: 800,
+                            letterSpacing: `${el.letterSpacing ?? 0.8}px`,
+                          }}
+                          className="w-full h-full flex items-center justify-center px-2 uppercase truncate"
+                        >
+                          {el.text}
+                        </div>
+                      )}
+
+                      {el.type === 'shape' && (
+                        <div
+                          style={{
+                            backgroundColor: el.bgColor || '#E63E0E',
+                            borderRadius:
+                              el.shapeKind === 'circle'
+                                ? '9999px'
+                                : `${el.borderRadius ?? (el.shapeKind === 'line' ? 999 : 14)}px`,
+                            border:
+                              (el.borderWidth ?? 0) > 0
+                                ? `${el.borderWidth}px solid ${el.borderColor || '#FFFFFF'}`
+                                : undefined,
+                          }}
+                          className={`w-full h-full ${el.shadow ? 'shadow-lg' : ''}`}
+                        />
+                      )}
+
+                      {el.type === 'image' && el.imageUrl && (
+                        <img
+                          src={el.imageUrl}
+                          alt=""
+                          style={{
+                            objectFit: el.objectFit || 'cover',
+                            borderRadius: `${el.borderRadius ?? 12}px`,
+                            border:
+                              (el.borderWidth ?? 0) > 0
+                                ? `${el.borderWidth}px solid ${el.borderColor || '#FFFFFF'}`
+                                : undefined,
+                            filter: getBannerImgFilterCss(el),
+                          }}
+                          className={`w-full h-full pointer-events-none ${el.shadow ? 'shadow-xl' : ''}`}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </section>
+      ) : homeBanner.enabled ? (
+        <section className="max-w-7xl mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
+          <div
+            className="relative overflow-hidden rounded-2xl px-gutter-lg py-5 md:px-8 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-3"
+            style={{
+              backgroundColor: homeBanner.bg_color || '#181512',
+              color: homeBanner.text_color || '#FAF7F2',
+            }}
+          >
+            {homeBanner.image_url && (
+              <>
+                <img
+                  src={homeBanner.image_url}
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none"
+                />
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    background: `linear-gradient(90deg, ${homeBanner.bg_color || '#181512'}E8 0%, ${homeBanner.bg_color || '#181512'}99 65%, ${homeBanner.bg_color || '#181512'}55 100%)`,
+                  }}
+                />
+              </>
+            )}
+
+            <div className="relative z-10 flex flex-col gap-1.5 max-w-xl">
+              {homeBanner.badge_text && (
+                <span
+                  className="self-start px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase tracking-wider text-white"
+                  style={{ backgroundColor: homeBanner.accent_color || '#E63E0E' }}
+                >
+                  {homeBanner.badge_text}
+                </span>
+              )}
+              <h1
+                className="font-display text-headline-md md:text-headline-lg text-balance"
+                style={{ color: homeBanner.text_color || '#FAF7F2' }}
+              >
+                {homeBanner.headline}
+              </h1>
+              {homeBanner.subtitle && (
+                <p
+                  className="font-body text-body-sm md:text-body-md opacity-85"
+                  style={{ color: homeBanner.text_color || '#FAF7F2' }}
+                >
+                  {homeBanner.subtitle}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = (homeBanner.cta_target || '#featured').trim();
+                if (target.startsWith('#')) {
+                  document.getElementById(target.slice(1))?.scrollIntoView({ behavior: 'smooth' });
+                } else if (/^https?:\/\//i.test(target)) {
+                  window.open(target, '_blank', 'noopener,noreferrer');
+                } else {
+                  navigate(target);
+                }
+              }}
+              className="relative z-10 self-start md:self-center inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-white font-label text-label-md hover:opacity-90 transition-opacity shrink-0"
+              style={{ backgroundColor: homeBanner.accent_color || '#E63E0E' }}
+            >
+              <span>{homeBanner.cta_label || 'Explore Kitchens'}</span>
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                {(homeBanner.cta_target || '#featured').startsWith('#') ? 'arrow_downward' : 'arrow_forward'}
+              </span>
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* Sticky Single-Row Filter & Sort Bar */}
       <div className="sticky top-[104px] md:top-16 z-30 bg-surface/95 backdrop-blur border-y border-brand-light mt-gutter-lg">

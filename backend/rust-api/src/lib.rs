@@ -216,6 +216,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/support/tickets", |req, ctx| async move { routes::customers::list_my_support_tickets(req, &ctx.env).await })
         .post_async("/api/v1/support/tickets", |req, ctx| async move { routes::customers::create_support_ticket(req, &ctx.env).await })
         // Public Restaurant & Menu Discovery
+        .get_async("/api/v1/public/home-banner", |req, ctx| async move { routes::admin::get_public_home_banner(req, &ctx.env).await })
         .get_async("/api/v1/restaurants", |req, ctx| async move { routes::restaurants::list_public_restaurants(req, &ctx.env).await })
         .get_async("/api/v1/restaurants/:id", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
@@ -291,6 +292,7 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async("/api/v1/payments/ownpay-webhook", |req, ctx| async move { routes::payments::ownpay_webhook(req, &ctx.env).await })
         // Riders
         .get_async("/api/v1/riders/dashboard", |req, ctx| async move { routes::riders::rider_dashboard(req, &ctx.env).await })
+        .get_async("/api/v1/riders/live-map", |req, ctx| async move { routes::riders::rider_live_map(req, &ctx.env).await })
         .post_async("/api/v1/riders/availability", |req, ctx| async move { routes::riders::toggle_availability(req, &ctx.env).await })
         .post_async("/api/v1/riders/deliveries/:id/accept", |req, ctx| async move {
             let id = ctx.param("id").map(|s| s.as_str()).unwrap_or_default();
@@ -351,6 +353,8 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .get_async("/api/v1/admin/refunds", |req, ctx| async move { routes::admin::list_refunds_admin(req, &ctx.env).await })
         .get_async("/api/v1/admin/settings", |req, ctx| async move { routes::admin::get_platform_settings(req, &ctx.env).await })
         .put_async("/api/v1/admin/settings", |req, ctx| async move { routes::admin::update_platform_settings(req, &ctx.env).await })
+        .get_async("/api/v1/admin/home-banner", |req, ctx| async move { routes::admin::get_admin_home_banner(req, &ctx.env).await })
+        .put_async("/api/v1/admin/home-banner", |req, ctx| async move { routes::admin::update_admin_home_banner(req, &ctx.env).await })
         .get_async("/api/v1/admin/coupons", |req, ctx| async move { routes::admin::list_coupons(req, &ctx.env).await })
         .post_async("/api/v1/admin/coupons", |req, ctx| async move { routes::admin::create_coupon(req, &ctx.env).await })
         .get_async("/api/v1/admin/finance", |req, ctx| async move { routes::admin::list_settlements_and_payouts(req, &ctx.env).await })

@@ -16,6 +16,7 @@ import {
   RiderSupportPage,
   RiderVehiclePage,
 } from './pages/RiderPages';
+import { RiderMapPage } from './pages/RiderMapPage';
 
 const ProtectedRider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -33,6 +34,7 @@ export const App: React.FC = () => (
       <Routes>
         <Route path="/login" element={<RiderLoginPage />} />
         <Route path="/" element={<ProtectedRider><RiderDashboardPage /></ProtectedRider>} />
+        <Route path="/map" element={<ProtectedRider><RiderMapPage /></ProtectedRider>} />
         <Route path="/active" element={<Navigate to="/" replace />} />
         <Route path="/history" element={<ProtectedRider><RiderHistoryPage /></ProtectedRider>} />
         <Route path="/earnings" element={<ProtectedRider><RiderEarningsPage /></ProtectedRider>} />

@@ -1205,3 +1205,75 @@ pub async fn rider_login_with_code(_req: Request, _env: &Env) -> Result<Response
         "Rider password login has moved to Firebase Authentication. Please update/refresh and sign in.",
     )
 }
+
+pub async fn rider_live_map(req: Request, env: &Env) -> Result<Response> {
+    let user = match authenticate_request(&req, env).await {
+        Ok(u) => u,
+        Err((s, c, m)) => return json_err(s, c, &m),
+    };
+    if let Err((s, c, m)) = require_role(&user, &[UserRole::Rider]) {
+        return json_err(s, c, &m);
+    }
+
+    let db = get_d1(env)?;
+
+    let rest_res = db
+        .prepare(
+            "SELECT id, name, city, address_line1, latitude, longitude, is_open, logo_url
+             FROM restaurants
+             WHERE status = 'ACTIVE' AND approval_status = 'APPROVED' AND is_open = 1
+             ORDER BY name ASC",
+        )
+        .all()
+        .await?;
+    let restaurants = rest_res.results::<HashMap<String, serde_json::Value>>()?;
+
+    let rider_res = db
+        .prepare(
+            "SELECT
+               r.id,
+               u.full_name,
+               r.availability,
+               (SELECT rv.vehicle_type FROM rider_vehicles rv WHERE rv.rider_id = r.id LIMIT 1) AS vehicle_type,
+               CASE
+                 WHEN r.last_location_at IS NOT NULL AND (
+                   (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                   OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                 ) THEN r.last_latitude
+                 ELSE (SELECT dt.latitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+               END AS latitude,
+               CASE
+                 WHEN r.last_location_at IS NOT NULL AND (
+                   (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                   OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                 ) THEN r.last_longitude
+                 ELSE (SELECT dt.longitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+               END AS longitude,
+               CASE
+                 WHEN r.last_location_at IS NOT NULL AND (
+                   (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                   OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                 ) THEN r.last_location_at
+                 ELSE (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+               END AS last_location_at
+             FROM riders r
+             JOIN users u ON u.id = r.user_id
+             WHERE r.status = 'ACTIVE'
+               AND r.approval_status = 'APPROVED'
+               AND r.availability IN ('ONLINE', 'ON_DELIVERY')
+             ORDER BY CASE WHEN r.availability = 'ON_DELIVERY' THEN 0 ELSE 1 END, u.full_name ASC",
+        )
+        .all()
+        .await?;
+    let riders = rider_res.results::<HashMap<String, serde_json::Value>>()?;
+
+    json_ok(
+        serde_json::json!({
+            "my_rider_id": user.rider_id,
+            "restaurants": restaurants,
+            "riders": riders,
+            "updated_at": now_utc()
+        }),
+        200,
+    )
+}

@@ -1693,9 +1693,27 @@ pub async fn partner_active_riders(req: Request, env: &Env) -> Result<Response> 
     let riders = db
         .prepare(
             "SELECT r.id, u.full_name, u.phone, r.availability, r.rating_avg, r.total_deliveries,
-                    COALESCE((SELECT dt.latitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1), r.last_latitude) as latitude,
-                    COALESCE((SELECT dt.longitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1), r.last_longitude) as longitude,
-                    COALESCE((SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1), r.last_location_at) as last_seen_at,
+                    CASE
+                      WHEN r.last_location_at IS NOT NULL AND (
+                        (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                        OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                      ) THEN r.last_latitude
+                      ELSE (SELECT dt.latitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                    END as latitude,
+                    CASE
+                      WHEN r.last_location_at IS NOT NULL AND (
+                        (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                        OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                      ) THEN r.last_longitude
+                      ELSE (SELECT dt.longitude FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                    END as longitude,
+                    CASE
+                      WHEN r.last_location_at IS NOT NULL AND (
+                        (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1) IS NULL
+                        OR r.last_location_at >= (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                      ) THEN r.last_location_at
+                      ELSE (SELECT dt.recorded_at FROM delivery_tracking dt WHERE dt.rider_id = r.id ORDER BY dt.recorded_at DESC LIMIT 1)
+                    END as last_seen_at,
                     (SELECT o.order_number FROM orders o WHERE o.rider_id = r.id AND o.status IN ('RIDER_ASSIGNED','PICKED_UP','OUT_FOR_DELIVERY') ORDER BY o.updated_at DESC LIMIT 1) as active_order_number
              FROM riders r
              JOIN users u ON r.user_id = u.id

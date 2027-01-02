@@ -6,10 +6,12 @@ import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
+import { useLocationContext } from '../context/LocationContext';
 
 export const CartAndCheckoutPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { detected } = useLocationContext();
   const { restaurantId, restaurantName, items, updateQty, removeItem, clearCart } = useCart();
 
   const [couponCode, setCouponCode] = useState('');
@@ -87,6 +89,8 @@ export const CartAndCheckoutPage: React.FC = () => {
         })),
         coupon_code: coupon,
         delivery_address_id: addressId || undefined,
+        customer_latitude: detected?.latitude,
+        customer_longitude: detected?.longitude,
       });
       setTotals(res.data ?? null);
     } catch (err) {
@@ -96,7 +100,7 @@ export const CartAndCheckoutPage: React.FC = () => {
 
   useEffect(() => {
     void recalculate(appliedCoupon);
-  }, [items, restaurantId, appliedCoupon, addressId]);
+  }, [items, restaurantId, appliedCoupon, addressId, detected?.latitude, detected?.longitude]);
 
   useEffect(() => {
     apiClient.get<PublicPaymentConfig>('/api/v1/payments/config').then((res) => {
@@ -656,24 +660,52 @@ export const CartAndCheckoutPage: React.FC = () => {
                       return (
                         <div className="flex flex-col sm:flex-row items-center gap-3 pt-1">
                           {qrDataUrl && (
-                            <img
-                              src={qrDataUrl}
-                              alt="UPI Payment QR"
-                              className="w-36 h-36 rounded border border-brand-light bg-white p-1.5"
-                            />
+                            <div className="relative shrink-0">
+                              <img
+                                src={qrDataUrl}
+                                alt="UPI Payment QR"
+                                className={`w-36 h-36 rounded border border-brand-light bg-white p-1.5 ${
+                                  !user ? 'blur-[3px] opacity-60 select-none pointer-events-none' : ''
+                                }`}
+                              />
+                              {!user && (
+                                <button
+                                  type="button"
+                                  onClick={redirectToLoginForCart}
+                                  className="absolute inset-0 flex items-center justify-center rounded bg-brand-dark/25 text-white font-label text-[11px] font-semibold"
+                                >
+                                  <span className="px-2.5 py-1 rounded-full bg-brand-dark/85 shadow">
+                                    Sign in to pay
+                                  </span>
+                                </button>
+                              )}
+                            </div>
                           )}
                           <div className="flex flex-col gap-2 flex-1">
                             <div className="font-label text-label-md text-brand-dark">
                               Payable Amount: {formatMoney(totals.total_minor)}
                             </div>
-                            <a
-                              href={upiUrl}
-                              className="inline-flex items-center justify-center px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:bg-orange-hover"
-                            >
-                              Open UPI App ({formatMoney(totals.total_minor)})
-                            </a>
+                            {user ? (
+                              <a
+                                href={upiUrl}
+                                className="inline-flex items-center justify-center px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:bg-orange-hover"
+                              >
+                                Open UPI App ({formatMoney(totals.total_minor)})
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={redirectToLoginForCart}
+                                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-sm hover:bg-orange-hover"
+                              >
+                                <span className="material-symbols-outlined text-[16px]">login</span>
+                                <span>Sign in to Open UPI App ({formatMoney(totals.total_minor)})</span>
+                              </button>
+                            )}
                             <span className="font-body text-[11px] text-muted-text">
-                              Amount is locked to {formatMoney(totals.total_minor)}. Complete payment in your UPI app, then click Place Order.
+                              {user
+                                ? `Amount is locked to ${formatMoney(totals.total_minor)}. Complete payment in your UPI app, then click Place Order.`
+                                : 'Please sign in first to pay via UPI and complete your order.'}
                             </span>
                           </div>
                         </div>
