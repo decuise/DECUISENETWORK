@@ -15,7 +15,7 @@ pub struct ToggleAvailabilityReq {
 
 #[derive(Deserialize)]
 pub struct LocationUpdateReq {
-    pub order_id: String,
+    pub order_id: Option<String>,
     pub latitude: f64,
     pub longitude: f64,
 }
@@ -861,32 +861,41 @@ pub async fn update_location(mut req: Request, env: &Env) -> Result<Response> {
     };
 
     let db = get_d1(env)?;
-    let assigned = db
-        .prepare("SELECT 1 FROM orders WHERE id = ?1 AND rider_id = ?2 AND status IN ('RIDER_ASSIGNED','PICKED_UP','OUT_FOR_DELIVERY') LIMIT 1")
-        .bind(&[body.order_id.clone().into(), rider_id.clone().into()])?
-        .first::<HashMap<String, serde_json::Value>>(None)
-        .await?;
-    if assigned.is_none() {
-        return json_err(403, "FORBIDDEN", "Order is not actively assigned to this rider");
-    }
-
-    let id = new_id("trk");
     let now = now_utc();
-    db.prepare("INSERT INTO delivery_tracking (id, order_id, rider_id, latitude, longitude, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
-        .bind(&[id.into(), body.order_id.clone().into(), rider_id.clone().into(), body.latitude.into(), body.longitude.into(), now.clone().into()])?
+
+    // Always update the rider's latest known GPS position so Partner Active Riders map sees online riders immediately
+    db.prepare("UPDATE riders SET last_latitude = ?1, last_longitude = ?2, last_location_at = ?3, updated_at = ?3 WHERE id = ?4")
+        .bind(&[body.latitude.into(), body.longitude.into(), now.clone().into(), rider_id.clone().into()])?
         .run()
         .await?;
 
-    let event = RealtimeEvent {
-        event_type: "DELIVERY_LOCATION_UPDATED".to_string(),
-        order_id: Some(body.order_id.clone()),
-        restaurant_id: None,
-        rider_id: Some(rider_id),
-        customer_id: None,
-        payload: serde_json::json!({ "latitude": body.latitude, "longitude": body.longitude }),
-        timestamp: now,
-    };
-    publish_event(env, &format!("order:{}", body.order_id), event).await;
+    if let Some(order_id) = body.order_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let assigned = db
+            .prepare("SELECT 1 FROM orders WHERE id = ?1 AND rider_id = ?2 AND status IN ('RIDER_ASSIGNED','PICKED_UP','OUT_FOR_DELIVERY') LIMIT 1")
+            .bind(&[order_id.into(), rider_id.clone().into()])?
+            .first::<HashMap<String, serde_json::Value>>(None)
+            .await?;
+        if assigned.is_none() {
+            return json_err(403, "FORBIDDEN", "Order is not actively assigned to this rider");
+        }
+
+        let id = new_id("trk");
+        db.prepare("INSERT INTO delivery_tracking (id, order_id, rider_id, latitude, longitude, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+            .bind(&[id.into(), order_id.into(), rider_id.clone().into(), body.latitude.into(), body.longitude.into(), now.clone().into()])?
+            .run()
+            .await?;
+
+        let event = RealtimeEvent {
+            event_type: "DELIVERY_LOCATION_UPDATED".to_string(),
+            order_id: Some(order_id.to_string()),
+            restaurant_id: None,
+            rider_id: Some(rider_id),
+            customer_id: None,
+            payload: serde_json::json!({ "latitude": body.latitude, "longitude": body.longitude }),
+            timestamp: now,
+        };
+        publish_event(env, &format!("order:{order_id}"), event).await;
+    }
 
     json_ok(serde_json::json!({ "recorded": true }), 200)
 }

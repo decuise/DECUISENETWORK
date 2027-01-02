@@ -1218,9 +1218,12 @@ export const RiderDashboardPage: React.FC = () => {
 
   const lastPingAccuracyRef = useRef<number>(Infinity);
 
+  const isRiderOnline =
+    data?.rider?.availability === 'ONLINE' || data?.rider?.availability === 'ON_DELIVERY';
+
   const sendLocationPing = async (lat: number, lng: number, force = false, accuracy?: number) => {
     const activeIds = activeOrderIdsKey ? activeOrderIdsKey.split(',') : [];
-    if (activeIds.length === 0) return;
+    if (activeIds.length === 0 && !isRiderOnline) return;
 
     // Ignore coarse IP-based desktop browser geolocation (e.g., > 2 km accuracy)
     // when we already have a reasonably accurate GPS fix so the rider pin never jumps cities.
@@ -1241,15 +1244,22 @@ export const RiderDashboardPage: React.FC = () => {
     }
     setRiderCoords({ lat, lng });
     try {
-      await Promise.all(
-        activeIds.map((orderId) =>
-          apiClient.post('/api/v1/riders/location', {
-            order_id: orderId,
-            latitude: lat,
-            longitude: lng,
-          })
-        )
-      );
+      if (activeIds.length > 0) {
+        await Promise.all(
+          activeIds.map((orderId) =>
+            apiClient.post('/api/v1/riders/location', {
+              order_id: orderId,
+              latitude: lat,
+              longitude: lng,
+            })
+          )
+        );
+      } else {
+        await apiClient.post('/api/v1/riders/location', {
+          latitude: lat,
+          longitude: lng,
+        });
+      }
       setGpsStatus('sharing');
       setLastPingAt(new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
     } catch {
@@ -1257,9 +1267,9 @@ export const RiderDashboardPage: React.FC = () => {
     }
   };
 
-  // Automatically watch and broadcast live GPS whenever an active delivery exists
+  // Automatically watch and broadcast live GPS whenever the rider is online OR on an active delivery
   useEffect(() => {
-    if (!activeOrderIdsKey) {
+    if (!activeOrderIdsKey && !isRiderOnline) {
       setGpsStatus('idle');
       return;
     }
@@ -1268,7 +1278,7 @@ export const RiderDashboardPage: React.FC = () => {
       return;
     }
     setGpsStatus('sharing');
-    // Immediately grab an initial GPS fix so customer tracking shows the rider right away
+    // Immediately grab an initial GPS fix so Partner Active Riders map & customer tracking show the rider right away
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         void sendLocationPing(pos.coords.latitude, pos.coords.longitude, true, pos.coords.accuracy);
@@ -1299,7 +1309,7 @@ export const RiderDashboardPage: React.FC = () => {
       navigator.geolocation.clearWatch(watchId);
       window.clearInterval(heartbeat);
     };
-  }, [activeOrderIdsKey]);
+  }, [activeOrderIdsKey, isRiderOnline]);
 
   const pingNow = () => {
     if (!navigator.geolocation) {

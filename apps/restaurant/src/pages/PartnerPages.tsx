@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { FoodCategory, MenuItem, NotificationItem, Order, Restaurant, RestaurantSettlement, SupportTicket } from '@decuise/shared-types';
 import { RealtimeClient } from '@decuise/api-client';
@@ -1297,49 +1297,882 @@ export const PartnerDashboardPage: React.FC = () => {
   );
 };
 
+type PartnerOrderFilterTab =
+  | 'ALL'
+  | 'ACTIVE'
+  | 'PENDING'
+  | 'PREPARING'
+  | 'READY_FOR_PICKUP'
+  | 'DELIVERED'
+  | 'CANCELLED';
+
+type PartnerOrderSort = 'NEWEST' | 'OLDEST' | 'HIGHEST' | 'LOWEST';
+
+const PARTNER_ACTIVE_STATUSES = [
+  'PENDING',
+  'CONFIRMED',
+  'PREPARING',
+  'READY_FOR_PICKUP',
+  'RIDER_ASSIGNED',
+  'PICKED_UP',
+  'OUT_FOR_DELIVERY',
+];
+
+function partnerOrderStatusBadge(status: string): string {
+  switch (status) {
+    case 'DELIVERED':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    case 'CANCELLED':
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    case 'READY_FOR_PICKUP':
+      return 'bg-purple-tint text-brand-purple border-brand-purple/25';
+    case 'OUT_FOR_DELIVERY':
+    case 'PICKED_UP':
+    case 'RIDER_ASSIGNED':
+      return 'bg-sky-50 text-sky-700 border-sky-200';
+    case 'PENDING':
+      return 'bg-amber-50 text-amber-700 border-amber-200';
+    default:
+      return 'bg-orange-tint text-brand-orange border-brand-orange/25';
+  }
+}
+
+function partnerPaymentBadge(order: Order): { label: string; cls: string } {
+  const st = order.status === 'CANCELLED' && order.payment_status === 'PENDING' ? 'CANCELLED' : order.payment_status;
+  switch (st) {
+    case 'PAID':
+      return { label: 'Paid', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    case 'CANCELLED':
+      return { label: 'Cancelled', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+    case 'FAILED':
+      return { label: 'Failed', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+    case 'REFUNDED':
+    case 'PARTIALLY_REFUNDED':
+      return { label: 'Refunded', cls: 'bg-purple-50 text-purple-700 border-purple-200' };
+    default:
+      return { label: 'Pending', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+  }
+}
+
+function formatPartnerPayMethod(method?: string): string {
+  switch (method) {
+    case 'CASH_ON_DELIVERY':
+      return 'Cash on Delivery';
+    case 'ONLINE_CARD':
+      return 'Online Payment';
+    case 'ONLINE_WALLET':
+      return 'Wallet';
+    default:
+      return method ? method.replace(/_/g, ' ') : 'Online';
+  }
+}
+
+function formatPartnerOrderDate(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function formatPartnerOrderTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true });
+}
+
+function getPartnerInitials(name?: string): string {
+  const parts = (name || 'C').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return (parts[0] || 'C').slice(0, 2).toUpperCase();
+}
+
 export const PartnerOrdersPage: React.FC = () => {
+  const { user } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
-  const [filter, setFilter] = useState('ALL');
-  const load = async () => {
-    const res = await apiClient.get<Order[]>('/api/v1/orders');
-    setOrders(res.data ?? []);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [filterTab, setFilterTab] = useState<PartnerOrderFilterTab>('ALL');
+  const [sortBy, setSortBy] = useState<PartnerOrderSort>('NEWEST');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
   };
-  useEffect(() => { void load(); }, []);
-  const filtered = filter === 'ALL' ? orders : orders.filter((o) => o.status === filter);
+
+  const load = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiClient.get<Order[]>('/api/v1/orders');
+      setOrders(res.data ?? []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load restaurant orders.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  useEffect(() => {
+    if (!user?.restaurant_id) return;
+    const rt = new RealtimeClient({
+      wsBaseUrl: ENV.wsBaseUrl,
+      channel: `restaurant:${user.restaurant_id}`,
+      getToken: getAuthToken,
+      onEvent: () => void load(true),
+      onPollFallback: () => load(true),
+      pollIntervalMs: 15000,
+    });
+    rt.start();
+    return () => rt.stop();
+  }, [user?.restaurant_id, load]);
+
+  const openOrderDetail = async (order: Order) => {
+    setSelectedOrder(order);
+    setLoadingDetail(true);
+    try {
+      const res = await apiClient.get<Order>(`/api/v1/orders/${order.id}`);
+      if (res.data) setSelectedOrder(res.data);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const refreshAfterAction = async () => {
+    await load(true);
+    if (selectedOrder) {
+      try {
+        const res = await apiClient.get<Order>(`/api/v1/orders/${selectedOrder.id}`);
+        if (res.data) setSelectedOrder(res.data);
+      } catch {
+        // ignore detail refresh failure
+      }
+    }
+  };
+
+  const stats = useMemo(() => {
+    let active = 0;
+    let pending = 0;
+    let preparing = 0;
+    let ready = 0;
+    let delivered = 0;
+    let cancelled = 0;
+    let revenueMinor = 0;
+    for (const o of orders) {
+      if (PARTNER_ACTIVE_STATUSES.includes(o.status)) active += 1;
+      if (o.status === 'PENDING') pending += 1;
+      if (o.status === 'CONFIRMED' || o.status === 'PREPARING') preparing += 1;
+      if (o.status === 'READY_FOR_PICKUP') ready += 1;
+      if (o.status === 'DELIVERED') delivered += 1;
+      if (o.status === 'CANCELLED') cancelled += 1;
+      else revenueMinor += Number(o.total_minor || 0);
+    }
+    return {
+      total: orders.length,
+      active,
+      pending,
+      preparing,
+      ready,
+      delivered,
+      cancelled,
+      revenueMinor,
+    };
+  }, [orders]);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = orders.filter((o) => {
+      if (filterTab === 'ACTIVE' && !PARTNER_ACTIVE_STATUSES.includes(o.status)) return false;
+      if (filterTab === 'PENDING' && o.status !== 'PENDING') return false;
+      if (filterTab === 'PREPARING' && o.status !== 'CONFIRMED' && o.status !== 'PREPARING') return false;
+      if (filterTab === 'READY_FOR_PICKUP' && o.status !== 'READY_FOR_PICKUP') return false;
+      if (filterTab === 'DELIVERED' && o.status !== 'DELIVERED') return false;
+      if (filterTab === 'CANCELLED' && o.status !== 'CANCELLED') return false;
+      if (!q) return true;
+      return (
+        (o.order_number || '').toLowerCase().includes(q) ||
+        (o.customer_name || '').toLowerCase().includes(q) ||
+        (o.customer_phone || '').toLowerCase().includes(q) ||
+        (o.delivery_address_snapshot || '').toLowerCase().includes(q)
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'OLDEST') return (a.created_at || '').localeCompare(b.created_at || '');
+      if (sortBy === 'HIGHEST') return Number(b.total_minor || 0) - Number(a.total_minor || 0);
+      if (sortBy === 'LOWEST') return Number(a.total_minor || 0) - Number(b.total_minor || 0);
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+  }, [orders, filterTab, searchQuery, sortBy]);
+
+  const exportCsv = () => {
+    const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const headers = ['Order #', 'Customer', 'Phone', 'Address', 'Payment Method', 'Payment Status', 'Order Status', 'Total (INR)', 'Placed At'];
+    const rows = filtered.map((o) => [
+      o.order_number,
+      o.customer_name || '',
+      o.customer_phone || '',
+      o.delivery_address_snapshot || '',
+      formatPartnerPayMethod(o.payment_method),
+      partnerPaymentBadge(o).label,
+      o.status.replace(/_/g, ' '),
+      ((o.total_minor || 0) / 100).toFixed(2),
+      o.created_at || '',
+    ].map(escape).join(','));
+    const blob = new Blob([[headers.map(escape).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `decuise-partner-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${filtered.length} order${filtered.length === 1 ? '' : 's'}.`);
+  };
+
+  const tabs: Array<{ key: PartnerOrderFilterTab; label: string; count: number; dot?: boolean }> = [
+    { key: 'ALL', label: 'All', count: stats.total },
+    { key: 'ACTIVE', label: 'Active', count: stats.active, dot: stats.active > 0 },
+    { key: 'PENDING', label: 'Pending', count: stats.pending },
+    { key: 'PREPARING', label: 'Preparing', count: stats.preparing },
+    { key: 'READY_FOR_PICKUP', label: 'Ready', count: stats.ready },
+    { key: 'DELIVERED', label: 'Delivered', count: stats.delivered },
+    { key: 'CANCELLED', label: 'Cancelled', count: stats.cancelled },
+  ];
 
   return (
-    <div className="bg-surface border border-brand-light rounded-xl p-gutter-lg">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <h2 className="font-headline text-headline-sm text-brand-dark">All Restaurant Orders</h2>
-        <select value={filter} onChange={(e) => setFilter(e.target.value)} className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-2 text-body-md">
-          <option value="ALL">All Statuses</option>
-          <option value="PENDING">Pending</option>
-          <option value="CONFIRMED">Confirmed</option>
-          <option value="PREPARING">Preparing</option>
-          <option value="READY_FOR_PICKUP">Ready for Pickup</option>
-          <option value="DELIVERED">Delivered</option>
-          <option value="CANCELLED">Cancelled</option>
-        </select>
+    <div className="flex flex-col gap-5">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Total Orders
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">receipt_long</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : stats.total}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">All-time restaurant orders</div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Active Queue
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">skillet</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-orange mt-2 tabular-nums">
+            {loading ? '—' : stats.active}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {stats.pending > 0 ? `${stats.pending} awaiting acceptance` : 'Kitchen queue up to date'}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Delivered
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">check_circle</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-emerald-700 mt-2 tabular-nums">
+            {loading ? '—' : stats.delivered}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {loading || stats.total === 0
+              ? 'Completed orders'
+              : `${Math.round((stats.delivered / stats.total) * 100)}% completion rate`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Cancelled
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">cancel</span>
+            </span>
+          </div>
+          <div className={`font-display text-2xl font-bold mt-2 tabular-nums ${stats.cancelled > 0 ? 'text-rose-700' : 'text-brand-dark'}`}>
+            {loading ? '—' : stats.cancelled}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {stats.cancelled === 0 ? 'Zero cancellations' : 'Rejected or cancelled'}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Order Revenue
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-purple-tint text-brand-purple inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">payments</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : formatMoney(stats.revenueMinor)}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">Excluding cancelled orders</div>
+        </div>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left font-body text-body-md">
-          <thead className="bg-surface-subtle border-b border-brand-light font-label text-label-sm text-muted-text uppercase">
-            <tr><th className="p-3">Order #</th><th className="p-3">Customer</th><th className="p-3">Address</th><th className="p-3">Total</th><th className="p-3">Status</th><th className="p-3">Action</th></tr>
-          </thead>
-          <tbody>
-            {filtered.map((o) => (
-              <tr key={o.id} className="border-b border-brand-light">
-                <td className="p-3 font-mono text-mono-sm font-bold">{o.order_number}</td>
-                <td className="p-3">{o.customer_name}</td>
-                <td className="p-3 text-body-sm text-muted-text">{o.delivery_address_snapshot}</td>
-                <td className="p-3 tabular-nums">{formatMoney(o.total_minor)}</td>
-                <td className="p-3"><span className="px-2.5 py-0.5 rounded-full bg-orange-tint text-on-orange-tint font-label text-label-sm">{o.status.replace(/_/g, ' ')}</span></td>
-                <td className="p-3"><OrderActionButtons order={o} onUpdated={load} /></td>
+
+      {/* Main Orders Directory Card */}
+      <div className="bg-surface border border-brand-light rounded-2xl shadow-sm overflow-hidden">
+        {/* Header & Toolbar */}
+        <div className="p-5 border-b border-brand-light flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-headline text-headline-sm text-brand-dark">All Restaurant Orders</h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-surface-subtle border border-brand-light font-label text-[11px] font-semibold text-muted-text tabular-nums">
+                  {filtered.length} {filtered.length === 1 ? 'order' : 'orders'}
+                </span>
+                {stats.active > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-tint border border-brand-orange/25 font-label text-[11px] font-bold text-brand-orange">
+                    <span className="w-1.5 h-1.5 rounded-full bg-brand-orange animate-pulse" />
+                    {stats.active} Live
+                  </span>
+                )}
+              </div>
+              <p className="font-body text-xs text-muted-text mt-0.5">
+                Track incoming, in-progress, delivered, and cancelled orders in real time.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link
+                to="/live-orders"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-orange-tint hover:bg-brand-orange text-brand-orange hover:text-white border border-brand-orange/25 font-label text-xs font-bold transition-colors"
+              >
+                <span className="material-symbols-outlined text-[16px]">bolt</span>
+                Live Kitchen
+              </Link>
+              <button
+                type="button"
+                onClick={() => void load(true)}
+                disabled={refreshing || loading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-xs font-semibold text-brand-dark transition-colors disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-[16px] ${refreshing ? 'animate-spin' : ''}`}>
+                  refresh
+                </span>
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={exportCsv}
+                disabled={loading || filtered.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-brand-dark hover:bg-brand-dark/90 text-white font-label text-xs font-semibold transition-colors disabled:opacity-40"
+              >
+                <span className="material-symbols-outlined text-[16px]">download</span>
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Pills + Search + Sort */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {tabs.map((tab) => {
+                const selected = filterTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setFilterTab(tab.key)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full font-label text-xs font-semibold whitespace-nowrap transition-all shrink-0 ${
+                      selected
+                        ? 'bg-brand-orange text-white shadow-xs'
+                        : 'bg-surface-subtle text-muted-text border border-brand-light hover:text-brand-dark hover:border-brand-dark/30'
+                    }`}
+                  >
+                    {tab.dot && (
+                      <span className={`w-1.5 h-1.5 rounded-full ${selected ? 'bg-white' : 'bg-brand-orange animate-pulse'}`} />
+                    )}
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 rounded-full tabular-nums ${
+                        selected ? 'bg-white/20 text-white' : 'bg-surface text-muted-text'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+              <div className="relative sm:w-64">
+                <span className="material-symbols-outlined text-[18px] text-muted-text absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search order #, customer, address…"
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-surface-subtle border border-brand-light text-xs text-brand-dark placeholder:text-muted-text focus:bg-surface focus:border-brand-orange focus:ring-0"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-text hover:text-brand-dark"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">close</span>
+                  </button>
+                )}
+              </div>
+
+              <select
+                aria-label="Sort orders"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as PartnerOrderSort)}
+                className="rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-xs font-label font-semibold text-brand-dark focus:border-brand-orange focus:ring-0"
+              >
+                <option value="NEWEST">Sort: Newest First</option>
+                <option value="OLDEST">Sort: Oldest First</option>
+                <option value="HIGHEST">Sort: Highest Total</option>
+                <option value="LOWEST">Sort: Lowest Total</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Error Banner */}
+        {errorMsg && (
+          <div className="m-5 p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-rose-800 text-xs font-medium">
+              <span className="material-symbols-outlined text-[20px]">error</span>
+              <span>{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void load(false)}
+              className="px-3.5 py-1.5 rounded-full bg-rose-600 text-white font-label text-xs font-semibold shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left font-body text-body-sm border-collapse">
+            <thead className="bg-surface-subtle/80 border-b border-brand-light font-label text-[11px] font-bold text-muted-text uppercase tracking-wider">
+              <tr>
+                <th className="py-3.5 px-5">Order #</th>
+                <th className="py-3.5 px-4">Customer</th>
+                <th className="py-3.5 px-4">Delivery Address</th>
+                <th className="py-3.5 px-4">Payment</th>
+                <th className="py-3.5 px-4">Total</th>
+                <th className="py-3.5 px-4">Status</th>
+                <th className="py-3.5 px-5 text-right">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-brand-light/70">
+              {loading ? (
+                [1, 2, 3, 4].map((k) => (
+                  <tr key={k} className="animate-pulse">
+                    <td className="py-4 px-5"><div className="h-4 w-28 rounded bg-surface-subtle" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-36 rounded bg-surface-subtle" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-44 rounded bg-surface-subtle" /></td>
+                    <td className="py-4 px-4"><div className="h-5 w-16 rounded-full bg-surface-subtle" /></td>
+                    <td className="py-4 px-4"><div className="h-4 w-16 rounded bg-surface-subtle" /></td>
+                    <td className="py-4 px-4"><div className="h-6 w-24 rounded-full bg-surface-subtle" /></td>
+                    <td className="py-4 px-5 text-right"><div className="h-8 w-24 rounded-full bg-surface-subtle ml-auto" /></td>
+                  </tr>
+                ))
+              ) : filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-16 px-6 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <span className="w-14 h-14 rounded-2xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+                        <span className="material-symbols-outlined text-[28px]">
+                          {orders.length === 0 ? 'receipt_long' : 'search_off'}
+                        </span>
+                      </span>
+                      <div>
+                        <h3 className="font-headline text-base font-bold text-brand-dark">
+                          {orders.length === 0 ? 'No restaurant orders yet' : 'No matching orders'}
+                        </h3>
+                        <p className="font-body text-xs text-muted-text mt-1 max-w-sm">
+                          {orders.length === 0
+                            ? 'When customers place orders from your menu, they will appear here automatically in real time.'
+                            : 'Try clearing your search text or selecting a different status filter.'}
+                        </p>
+                      </div>
+                      {orders.length === 0 ? (
+                        <Link
+                          to="/live-orders"
+                          className="mt-1 inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover text-white font-label text-xs font-bold shadow-sm transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">bolt</span>
+                          Open Live Orders
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setFilterTab('ALL');
+                          }}
+                          className="mt-1 px-4 py-1.5 rounded-full bg-surface-subtle border border-brand-light font-label text-xs font-semibold text-brand-dark hover:border-brand-dark"
+                        >
+                          Clear Filters
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((o) => {
+                  const pay = partnerPaymentBadge(o);
+                  return (
+                    <tr
+                      key={o.id}
+                      onClick={() => void openOrderDetail(o)}
+                      className="hover:bg-surface-subtle/60 transition-colors cursor-pointer group"
+                    >
+                      <td className="py-3.5 px-5 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-brand-dark group-hover:text-brand-orange transition-colors">
+                            {o.order_number}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigator.clipboard?.writeText(o.order_number).then(() => showToast('Order # copied.'), () => {});
+                            }}
+                            title="Copy order number"
+                            className="text-muted-text/70 hover:text-brand-orange"
+                          >
+                            <span className="material-symbols-outlined text-[13px]">content_copy</span>
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-muted-text mt-0.5">
+                          {formatPartnerOrderDate(o.created_at)} · {formatPartnerOrderTime(o.created_at)}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-2.5 min-w-[160px]">
+                          <span className="w-9 h-9 rounded-full bg-surface-subtle border border-brand-light font-display text-[11px] font-bold text-brand-dark inline-flex items-center justify-center shrink-0">
+                            {getPartnerInitials(o.customer_name)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-headline text-[13px] font-bold text-brand-dark truncate">
+                              {o.customer_name || 'Customer'}
+                            </div>
+                            <div className="font-mono text-[11px] text-muted-text truncate">
+                              {o.customer_phone || 'No phone'}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 max-w-[240px]">
+                        <div className="flex items-start gap-1 text-xs text-muted-text">
+                          <span className="material-symbols-outlined text-[14px] shrink-0 mt-0.5 text-muted-text/80">
+                            location_on
+                          </span>
+                          <span className="line-clamp-2" title={o.delivery_address_snapshot}>
+                            {o.delivery_address_snapshot || '—'}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full border font-label text-[10px] font-bold ${pay.cls}`}>
+                          {pay.label}
+                        </span>
+                        <div className="text-[11px] text-muted-text mt-0.5">{formatPartnerPayMethod(o.payment_method)}</div>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className="font-display text-[14px] font-bold text-brand-dark tabular-nums">
+                          {formatMoney(o.total_minor)}
+                        </span>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-label text-[11px] font-bold ${partnerOrderStatusBadge(
+                            o.status
+                          )}`}
+                        >
+                          {PARTNER_ACTIVE_STATUSES.includes(o.status) && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                          )}
+                          {o.status.replace(/_/g, ' ')}
+                        </span>
+                      </td>
+
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div
+                          className="inline-flex items-center justify-end gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void openOrderDetail(o)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-xs font-semibold text-brand-dark transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">visibility</span>
+                            Details
+                          </button>
+                          <OrderActionButtons order={o} onUpdated={refreshAfterAction} />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      {/* Order Detail Slide-Over Drawer */}
+      {selectedOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex justify-end"
+          onClick={() => setSelectedOrder(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Order details"
+        >
+          <div
+            className="w-full max-w-lg bg-surface h-full shadow-2xl border-l border-brand-light flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="p-5 border-b border-brand-light bg-brand-white flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-mono text-base font-bold text-brand-dark">{selectedOrder.order_number}</h3>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-label text-[10px] font-bold ${partnerOrderStatusBadge(
+                      selectedOrder.status
+                    )}`}
+                  >
+                    {selectedOrder.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <p className="font-body text-xs text-muted-text mt-1">
+                  Placed {formatPartnerOrderDate(selectedOrder.created_at)} at {formatPartnerOrderTime(selectedOrder.created_at)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                aria-label="Close order details"
+                className="w-9 h-9 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light inline-flex items-center justify-center text-brand-dark shrink-0"
+              >
+                <span className="material-symbols-outlined text-[19px]">close</span>
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
+              {selectedOrder.status === 'CANCELLED' && selectedOrder.cancellation_reason && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-800 flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[18px] shrink-0">info</span>
+                  <span>
+                    <strong className="font-semibold">Cancellation Reason:</strong> {selectedOrder.cancellation_reason}
+                  </span>
+                </div>
+              )}
+
+              {/* Customer & Delivery Info */}
+              <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-2.5 text-xs">
+                <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                  Customer &amp; Delivery
+                </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-text">Customer</span>
+                  <span className="font-semibold text-brand-dark">{selectedOrder.customer_name || '—'}</span>
+                </div>
+                {selectedOrder.customer_phone && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-text">Phone</span>
+                    <a href={`tel:${selectedOrder.customer_phone}`} className="font-mono text-brand-orange hover:underline">
+                      {selectedOrder.customer_phone}
+                    </a>
+                  </div>
+                )}
+                <div className="flex items-start justify-between gap-3">
+                  <span className="text-muted-text shrink-0">Address</span>
+                  <span className="text-right text-brand-dark">{selectedOrder.delivery_address_snapshot || '—'}</span>
+                </div>
+                {selectedOrder.rider_name && (
+                  <div className="pt-2 mt-1 border-t border-brand-light/70 flex items-center justify-between gap-2">
+                    <span className="text-muted-text">Delivery Partner</span>
+                    <span className="font-semibold text-brand-dark">
+                      {selectedOrder.rider_name}
+                      {selectedOrder.rider_phone ? ` · ${selectedOrder.rider_phone}` : ''}
+                    </span>
+                  </div>
+                )}
+              </section>
+
+              {/* Ordered Items */}
+              <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-3">
+                <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                  Ordered Items
+                </h4>
+                {loadingDetail && (!selectedOrder.items || selectedOrder.items.length === 0) ? (
+                  <div className="space-y-2 animate-pulse">
+                    <div className="h-4 w-3/4 rounded bg-surface-subtle" />
+                    <div className="h-4 w-2/3 rounded bg-surface-subtle" />
+                  </div>
+                ) : (selectedOrder.items ?? []).length === 0 ? (
+                  <p className="text-xs text-muted-text">No line items returned for this order.</p>
+                ) : (
+                  <div className="flex flex-col divide-y divide-brand-light/70">
+                    {(selectedOrder.items ?? []).map((it) => (
+                      <div key={it.id} className="py-2.5 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="px-2 py-0.5 rounded bg-orange-tint text-brand-orange font-mono text-[11px] font-bold shrink-0">
+                            {it.quantity}×
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-body text-xs font-semibold text-brand-dark">{it.item_name}</div>
+                            {it.variant_name && <div className="text-[11px] text-muted-text">{it.variant_name}</div>}
+                            {it.addons && it.addons.length > 0 && (
+                              <div className="text-[11px] text-muted-text">+ {it.addons.map((a) => a.addon_name).join(', ')}</div>
+                            )}
+                            {it.instructions && (
+                              <div className="text-[11px] text-amber-700 mt-0.5">Note: {it.instructions}</div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono text-xs font-semibold text-brand-dark tabular-nums shrink-0">
+                          {formatMoney(it.total_price_minor)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedOrder.special_instructions && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    <strong>Special Instructions:</strong> {selectedOrder.special_instructions}
+                  </div>
+                )}
+              </section>
+
+              {/* Bill Summary */}
+              <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-2 text-xs">
+                <div className="flex items-center justify-between mb-1">
+                  <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">Bill Summary</h4>
+                  <span className={`px-2 py-0.5 rounded-full border font-label text-[10px] font-bold ${partnerPaymentBadge(selectedOrder).cls}`}>
+                    {partnerPaymentBadge(selectedOrder).label}
+                  </span>
+                </div>
+                <div className="flex justify-between text-muted-text">
+                  <span>Item Subtotal</span>
+                  <span className="tabular-nums text-brand-dark">{formatMoney(selectedOrder.subtotal_minor)}</span>
+                </div>
+                {selectedOrder.restaurant_charges_minor > 0 && (
+                  <div className="flex justify-between text-muted-text">
+                    <span>Packaging / Charges</span>
+                    <span className="tabular-nums text-brand-dark">{formatMoney(selectedOrder.restaurant_charges_minor)}</span>
+                  </div>
+                )}
+                {selectedOrder.delivery_fee_minor > 0 && (
+                  <div className="flex justify-between text-muted-text">
+                    <span>Delivery Fee</span>
+                    <span className="tabular-nums text-brand-dark">{formatMoney(selectedOrder.delivery_fee_minor)}</span>
+                  </div>
+                )}
+                {selectedOrder.tax_minor > 0 && (
+                  <div className="flex justify-between text-muted-text">
+                    <span>Taxes &amp; GST</span>
+                    <span className="tabular-nums text-brand-dark">{formatMoney(selectedOrder.tax_minor)}</span>
+                  </div>
+                )}
+                {selectedOrder.discount_minor > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-medium">
+                    <span>Discount {selectedOrder.coupon_code ? `(${selectedOrder.coupon_code})` : ''}</span>
+                    <span className="tabular-nums">−{formatMoney(selectedOrder.discount_minor)}</span>
+                  </div>
+                )}
+                <div className="pt-2.5 mt-1 border-t border-dashed border-brand-light flex items-center justify-between">
+                  <div>
+                    <div className="font-headline text-sm font-bold text-brand-dark">Grand Total</div>
+                    <div className="text-[11px] text-muted-text">{formatPartnerPayMethod(selectedOrder.payment_method)}</div>
+                  </div>
+                  <span className="font-display text-lg font-bold text-brand-dark tabular-nums">
+                    {formatMoney(selectedOrder.total_minor)}
+                  </span>
+                </div>
+              </section>
+
+              {/* Status Timeline */}
+              {selectedOrder.status_history && selectedOrder.status_history.length > 0 && (
+                <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-2.5">
+                  <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+                    Status History
+                  </h4>
+                  <div className="flex flex-col gap-2">
+                    {selectedOrder.status_history.map((h) => (
+                      <div key={h.id} className="flex items-start justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-label font-semibold text-brand-dark">{h.to_status.replace(/_/g, ' ')}</span>
+                          {h.note && <span className="text-muted-text"> — {h.note}</span>}
+                        </div>
+                        <span className="text-[11px] text-muted-text whitespace-nowrap">
+                          {formatPartnerOrderTime(h.created_at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            {/* Footer Actions */}
+            <div className="p-4 border-t border-brand-light bg-brand-white flex items-center justify-end gap-2">
+              <OrderActionButtons order={selectedOrder} onUpdated={refreshAfterAction} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-[70]" role="status" aria-live="polite">
+          <div className="px-4 py-3 rounded-2xl bg-brand-dark text-white shadow-xl border border-white/10 flex items-center gap-2 text-xs font-label font-semibold">
+            <span className="material-symbols-outlined text-[18px]">check_circle</span>
+            <span>{toast}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1448,7 +2281,7 @@ export const PartnerMenuPage: React.FC = () => {
         itemName: itemName.trim() || file.name,
       });
       setItemImageUrl(result.publicUrl);
-      setAddImgNotice('Uploaded to Supabase Storage!');
+      setAddImgNotice('Uploaded');
     } catch (err) {
       setMenuErr(err instanceof Error ? err.message : 'Unable to upload image.');
     } finally {
@@ -3390,72 +4223,583 @@ export const PartnerSupportPage: React.FC = () => {
 };
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+interface OperatingHourRow {
+  day_of_week: number;
+  open_time: string;
+  close_time: string;
+  is_closed: boolean;
+}
+
+const DEFAULT_HOURS: OperatingHourRow[] = DAYS.map((_, idx) => ({
+  day_of_week: idx,
+  open_time: '09:00',
+  close_time: '22:00',
+  is_closed: false,
+}));
+
+function timeToMinutes(hhmm: string): number {
+  const [h, m] = (hhmm || '00:00').split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return h * 60 + m;
+}
+
+function getDurationMinutes(openTime: string, closeTime: string): number {
+  const start = timeToMinutes(openTime);
+  const end = timeToMinutes(closeTime);
+  if (end === start) return 0;
+  return end > start ? end - start : 24 * 60 - start + end;
+}
+
+function formatDuration(mins: number): string {
+  if (mins <= 0) return '—';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+function formatTime12h(hhmm: string): string {
+  const [hRaw, mRaw] = (hhmm || '00:00').split(':').map(Number);
+  if (!Number.isFinite(hRaw) || !Number.isFinite(mRaw)) return hhmm;
+  const suffix = hRaw >= 12 ? 'PM' : 'AM';
+  const h = hRaw % 12 === 0 ? 12 : hRaw % 12;
+  return `${h}:${String(mRaw).padStart(2, '0')} ${suffix}`;
+}
 
 export const PartnerOperatingHoursPage: React.FC = () => {
-  const [hours, setHours] = useState(
-    DAYS.map((_, idx) => ({ day_of_week: idx, open_time: '09:00', close_time: '22:00', is_closed: false }))
-  );
-  const [saved, setSaved] = useState('');
+  const [hours, setHours] = useState<OperatingHourRow[]>(DEFAULT_HOURS);
+  const [initialHours, setInitialHours] = useState<OperatingHourRow[]>(DEFAULT_HOURS);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [savedMsg, setSavedMsg] = useState('');
+
+  const loadHours = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await apiClient.get<
+        Array<{ day_of_week: number; open_time: string; close_time: string; is_closed: number | boolean }>
+      >('/api/v1/partner/hours');
+      if (res.data && res.data.length > 0) {
+        const merged = DEFAULT_HOURS.map((d) => {
+          const match = res.data?.find((x) => Number(x.day_of_week) === d.day_of_week);
+          return match
+            ? {
+                day_of_week: d.day_of_week,
+                open_time: match.open_time || d.open_time,
+                close_time: match.close_time || d.close_time,
+                is_closed: Boolean(match.is_closed),
+              }
+            : d;
+        });
+        setHours(merged);
+        setInitialHours(merged);
+      } else {
+        setHours(DEFAULT_HOURS);
+        setInitialHours(DEFAULT_HOURS);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load operating hours.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    apiClient.get<Array<{ day_of_week: number; open_time: string; close_time: string; is_closed: number | boolean }>>('/api/v1/partner/hours').then((res) => {
-      if (res.data && res.data.length > 0) {
-        setHours((prev) =>
-          prev.map((d) => {
-            const match = res.data?.find((x) => Number(x.day_of_week) === d.day_of_week);
-            return match
-              ? { day_of_week: d.day_of_week, open_time: match.open_time, close_time: match.close_time, is_closed: Boolean(match.is_closed) }
-              : d;
-          })
-        );
+    void loadHours();
+  }, [loadHours]);
+
+  const isDirty = useMemo(() => JSON.stringify(hours) !== JSON.stringify(initialHours), [hours, initialHours]);
+
+  const todayIdx = new Date().getDay();
+  const todayRow = hours[todayIdx] || DEFAULT_HOURS[todayIdx];
+
+  const isCurrentlyOpen = useMemo(() => {
+    if (!todayRow || todayRow.is_closed) return false;
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const start = timeToMinutes(todayRow.open_time);
+    const end = timeToMinutes(todayRow.close_time);
+    if (start === end) return false;
+    if (end > start) return nowMins >= start && nowMins < end;
+    return nowMins >= start || nowMins < end;
+  }, [todayRow]);
+
+  const summary = useMemo(() => {
+    let openDays = 0;
+    let totalWeeklyMins = 0;
+    for (const h of hours) {
+      if (!h.is_closed) {
+        openDays += 1;
+        totalWeeklyMins += getDurationMinutes(h.open_time, h.close_time);
       }
-    }).catch(() => {});
-  }, []);
+    }
+    return { openDays, closedDays: 7 - openDays, totalWeeklyMins };
+  }, [hours]);
+
+  const applyPreset = (openTime: string, closeTime: string, closeDays: number[] = []) => {
+    setSavedMsg('');
+    setHours((prev) =>
+      prev.map((h) => ({
+        ...h,
+        open_time: openTime,
+        close_time: closeTime,
+        is_closed: closeDays.includes(h.day_of_week),
+      }))
+    );
+  };
+
+  const copyRowToAll = (source: OperatingHourRow) => {
+    setSavedMsg('');
+    setHours((prev) =>
+      prev.map((h) => ({
+        ...h,
+        open_time: source.open_time,
+        close_time: source.close_time,
+        is_closed: source.is_closed,
+      }))
+    );
+    setSavedMsg(`Copied ${DAYS[source.day_of_week]}'s schedule to all days. Remember to save.`);
+    window.setTimeout(() => setSavedMsg(''), 3500);
+  };
+
+  const copyRowToWeekdays = (source: OperatingHourRow) => {
+    setSavedMsg('');
+    setHours((prev) =>
+      prev.map((h) =>
+        h.day_of_week >= 1 && h.day_of_week <= 5
+          ? {
+              ...h,
+              open_time: source.open_time,
+              close_time: source.close_time,
+              is_closed: source.is_closed,
+            }
+          : h
+      )
+    );
+    setSavedMsg(`Applied ${DAYS[source.day_of_week]}'s hours to Monday–Friday.`);
+    window.setTimeout(() => setSavedMsg(''), 3500);
+  };
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaved('');
-    await apiClient.put('/api/v1/partner/hours', hours);
-    setSaved('Operating hours saved.');
+    setErrorMsg('');
+    setSavedMsg('');
+    const invalid = hours.find((h) => !h.is_closed && timeToMinutes(h.open_time) === timeToMinutes(h.close_time));
+    if (invalid) {
+      setErrorMsg(`Opening and closing times cannot be identical on ${DAYS[invalid.day_of_week]}.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiClient.put('/api/v1/partner/hours', hours);
+      setInitialHours(hours);
+      setSavedMsg('Operating hours saved and synced with customers.');
+      window.setTimeout(() => setSavedMsg(''), 4000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save operating hours.');
+    } finally {
+      setSaving(false);
+    }
   };
 
+  const presets = [
+    { label: 'Standard', sub: '9 AM – 10 PM', open: '09:00', close: '22:00' },
+    { label: 'All Day', sub: '8 AM – 11 PM', open: '08:00', close: '23:00' },
+    { label: 'Lunch & Dinner', sub: '11 AM – 11 PM', open: '11:00', close: '23:00' },
+    { label: 'Late Night', sub: '6 PM – 2 AM', open: '18:00', close: '02:00' },
+  ];
+
   return (
-    <form onSubmit={save} className="bg-surface border border-brand-light rounded-xl p-gutter-lg max-w-3xl flex flex-col gap-4">
-      <h2 className="font-headline text-headline-sm text-brand-dark">Weekly Operating Hours</h2>
-      <div className="flex flex-col gap-2">
-        {hours.map((h, i) => (
-          <div key={h.day_of_week} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-center py-2 border-b border-brand-light">
-            <span className="font-label text-label-md text-brand-dark">{DAYS[h.day_of_week]}</span>
-            <input
-              type="time"
-              value={h.open_time}
-              disabled={h.is_closed}
-              onChange={(e) => setHours((p) => p.map((x, idx) => (idx === i ? { ...x, open_time: e.target.value } : x)))}
-              className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm"
-            />
-            <input
-              type="time"
-              value={h.close_time}
-              disabled={h.is_closed}
-              onChange={(e) => setHours((p) => p.map((x, idx) => (idx === i ? { ...x, close_time: e.target.value } : x)))}
-              className="rounded-DEFAULT bg-surface-subtle border border-brand-light px-3 py-1.5 text-body-sm"
-            />
-            <label className="flex items-center gap-2 font-body text-body-sm">
-              <input
-                type="checkbox"
-                checked={h.is_closed}
-                onChange={(e) => setHours((p) => p.map((x, idx) => (idx === i ? { ...x, is_closed: e.target.checked } : x)))}
-              />
-              Closed
-            </label>
+    <form onSubmit={save} className="max-w-5xl flex flex-col gap-5 pb-8">
+      {/* Top KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Schedule Status
+            </span>
+            <span
+              className={`w-8 h-8 rounded-xl inline-flex items-center justify-center ${
+                isCurrentlyOpen ? 'bg-emerald-50 text-emerald-700' : 'bg-surface-subtle text-muted-text'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                {isCurrentlyOpen ? 'storefront' : 'schedule'}
+              </span>
+            </span>
           </div>
-        ))}
+          <div className="mt-2 flex items-center gap-2">
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                isCurrentlyOpen ? 'bg-emerald-500 animate-pulse' : 'bg-muted-text/50'
+              }`}
+            />
+            <span className={`font-display text-xl font-bold ${isCurrentlyOpen ? 'text-emerald-700' : 'text-brand-dark'}`}>
+              {loading ? '—' : isCurrentlyOpen ? 'Open Now' : 'Closed Now'}
+            </span>
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            Based on {DAYS[todayIdx]}&apos;s hours
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Today&apos;s Window
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-orange-tint text-brand-orange inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">today</span>
+            </span>
+          </div>
+          <div className="font-display text-lg font-bold text-brand-dark mt-2 tabular-nums leading-tight">
+            {loading
+              ? '—'
+              : todayRow.is_closed
+                ? 'Closed Today'
+                : `${formatTime12h(todayRow.open_time)} – ${formatTime12h(todayRow.close_time)}`}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {todayRow.is_closed
+              ? 'Orders paused for today'
+              : `${formatDuration(getDurationMinutes(todayRow.open_time, todayRow.close_time))} open today`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Open Days
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-purple-tint text-brand-purple inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">calendar_month</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : `${summary.openDays} / 7`}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">
+            {summary.closedDays === 0
+              ? 'Open every day of the week'
+              : `${summary.closedDays} closed day${summary.closedDays === 1 ? '' : 's'}`}
+          </div>
+        </div>
+
+        <div className="bg-surface border border-brand-light rounded-2xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text">
+              Weekly Hours
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 inline-flex items-center justify-center">
+              <span className="material-symbols-outlined text-[18px]">timelapse</span>
+            </span>
+          </div>
+          <div className="font-display text-2xl font-bold text-brand-dark mt-2 tabular-nums">
+            {loading ? '—' : formatDuration(summary.totalWeeklyMins)}
+          </div>
+          <div className="font-body text-[11px] text-muted-text mt-1">Total scheduled service time</div>
+        </div>
       </div>
-      <div className="flex items-center gap-3">
-        <button type="submit" className="px-6 py-2.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-md">
-          Save Operating Hours
-        </button>
-        {saved && <span className="font-label text-label-sm text-success">{saved}</span>}
+
+      {/* Main Weekly Schedule Card */}
+      <div className="bg-surface border border-brand-light rounded-2xl shadow-sm overflow-hidden">
+        {/* Header & Quick Presets */}
+        <div className="p-5 border-b border-brand-light flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-headline text-headline-sm text-brand-dark">Weekly Operating Hours</h2>
+                {isDirty && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 font-label text-[11px] font-bold text-amber-700">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    Unsaved changes
+                  </span>
+                )}
+              </div>
+              <p className="font-body text-xs text-muted-text mt-0.5">
+                Set when customers can place orders from your kitchen. Overnight schedules (e.g. 6 PM – 2 AM) are supported.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadHours()}
+              disabled={loading || saving}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-xs font-semibold text-brand-dark shrink-0 self-start sm:self-auto transition-colors disabled:opacity-50"
+            >
+              <span className={`material-symbols-outlined text-[16px] ${loading ? 'animate-spin' : ''}`}>refresh</span>
+              Reload
+            </button>
+          </div>
+
+          {/* Preset Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-label text-[11px] font-bold uppercase tracking-wider text-muted-text mr-1">
+              Quick Presets:
+            </span>
+            {presets.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => applyPreset(p.open, p.close)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-subtle hover:bg-orange-tint border border-brand-light hover:border-brand-orange/35 font-label text-xs text-brand-dark hover:text-brand-orange transition-colors"
+              >
+                <span className="font-semibold">{p.label}</span>
+                <span className="text-[11px] text-muted-text">{p.sub}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Alerts */}
+        {errorMsg && (
+          <div className="mx-5 mt-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] shrink-0">error</span>
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        {savedMsg && (
+          <div className="mx-5 mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] shrink-0">check_circle</span>
+            <span>{savedMsg}</span>
+          </div>
+        )}
+
+        {/* Day Rows */}
+        <div className="p-4 sm:p-5 flex flex-col gap-2.5">
+          {loading ? (
+            [1, 2, 3, 4, 5, 6, 7].map((k) => (
+              <div key={k} className="h-16 rounded-xl bg-surface-subtle animate-pulse" />
+            ))
+          ) : (
+            hours.map((h, i) => {
+              const isToday = h.day_of_week === todayIdx;
+              const startMins = timeToMinutes(h.open_time);
+              const endMins = timeToMinutes(h.close_time);
+              const isOvernight = !h.is_closed && endMins < startMins;
+              const durationMins = h.is_closed ? 0 : getDurationMinutes(h.open_time, h.close_time);
+              const startPct = (startMins / (24 * 60)) * 100;
+              const endPct = (endMins / (24 * 60)) * 100;
+
+              return (
+                <div
+                  key={h.day_of_week}
+                  className={`rounded-2xl border p-3.5 sm:p-4 transition-all ${
+                    isToday
+                      ? 'bg-[#FFF8F5] border-brand-orange/35 ring-1 ring-brand-orange/10'
+                      : h.is_closed
+                        ? 'bg-surface-subtle/60 border-brand-light/70'
+                        : 'bg-brand-white border-brand-light hover:border-brand-orange/25'
+                  }`}
+                >
+                  <div className="flex flex-col lg:grid lg:grid-cols-[224px_minmax(0,1fr)_172px] xl:grid-cols-[224px_minmax(0,1fr)_180px_172px] lg:items-center gap-3">
+                    {/* Day Name + Open/Closed Switch */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-9 h-9 rounded-xl font-label text-[11px] font-semibold inline-flex items-center justify-center shrink-0 ${
+                            isToday
+                              ? 'bg-brand-orange text-white shadow-xs'
+                              : h.is_closed
+                                ? 'bg-surface-muted text-muted-text'
+                                : 'bg-surface-subtle text-[#4A473F] border border-brand-light'
+                          }`}
+                        >
+                          {SHORT_DAYS[h.day_of_week]}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`font-headline text-[14px] font-semibold tracking-[-0.01em] ${h.is_closed ? 'text-muted-text' : 'text-[#2C2A25]'}`}>
+                              {DAYS[h.day_of_week]}
+                            </span>
+                            {isToday && (
+                              <span className="px-1.5 py-0.5 rounded bg-orange-tint text-brand-orange font-label text-[9px] font-semibold uppercase tracking-wide">
+                                Today
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-body text-[11px] text-[#787468]">
+                            {h.is_closed ? 'Closed all day' : formatDuration(durationMins)}
+                            {isOvernight && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-purple-tint text-brand-purple font-label text-[9px] font-semibold">
+                                Overnight
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!h.is_closed}
+                        aria-label={`${DAYS[h.day_of_week]} open toggle`}
+                        onClick={() => {
+                          setSavedMsg('');
+                          setHours((p) => p.map((x, idx) => (idx === i ? { ...x, is_closed: !x.is_closed } : x)));
+                        }}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                          !h.is_closed ? 'bg-emerald-500' : 'bg-brand-light'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                            !h.is_closed ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Time Inputs */}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex-1 min-w-0">
+                        <label className="sr-only" htmlFor={`open-time-${h.day_of_week}`}>
+                          {DAYS[h.day_of_week]} opening time
+                        </label>
+                        <input
+                          id={`open-time-${h.day_of_week}`}
+                          type="time"
+                          value={h.open_time}
+                          disabled={h.is_closed}
+                          onChange={(e) => {
+                            setSavedMsg('');
+                            setHours((p) => p.map((x, idx) => (idx === i ? { ...x, open_time: e.target.value } : x)));
+                          }}
+                          className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-[13px] font-label font-medium text-[#34322C] tabular-nums focus:bg-white focus:border-brand-orange focus:ring-0 disabled:opacity-45"
+                        />
+                      </div>
+                      <span className="font-body text-xs text-[#8A867A] shrink-0">to</span>
+                      <div className="flex-1 min-w-0">
+                        <label className="sr-only" htmlFor={`close-time-${h.day_of_week}`}>
+                          {DAYS[h.day_of_week]} closing time
+                        </label>
+                        <input
+                          id={`close-time-${h.day_of_week}`}
+                          type="time"
+                          value={h.close_time}
+                          disabled={h.is_closed}
+                          onChange={(e) => {
+                            setSavedMsg('');
+                            setHours((p) => p.map((x, idx) => (idx === i ? { ...x, close_time: e.target.value } : x)));
+                          }}
+                          className="w-full rounded-xl bg-surface-subtle border border-brand-light px-3 py-2 text-[13px] font-label font-medium text-[#34322C] tabular-nums focus:bg-white focus:border-brand-orange focus:ring-0 disabled:opacity-45"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Mini 24h Timeline Bar */}
+                    <div
+                      className="hidden xl:flex flex-col gap-1.5 min-w-0"
+                      title={
+                        h.is_closed
+                          ? 'Closed all day'
+                          : `${formatTime12h(h.open_time)} – ${formatTime12h(h.close_time)} (${formatDuration(durationMins)})`
+                      }
+                    >
+                      <div className="relative h-2.5 rounded-full bg-surface-muted overflow-hidden">
+                        {/* Subtle quarter-day guide lines (6a / 12p / 6p) */}
+                        <span className="pointer-events-none absolute top-0 bottom-0 left-[25%] w-px bg-black/10 z-10" />
+                        <span className="pointer-events-none absolute top-0 bottom-0 left-[50%] w-px bg-black/15 z-10" />
+                        <span className="pointer-events-none absolute top-0 bottom-0 left-[75%] w-px bg-black/10 z-10" />
+
+                        {!h.is_closed && !isOvernight && (
+                          <div
+                            className={`absolute top-0 bottom-0 rounded-full transition-all ${isToday ? 'bg-brand-orange' : 'bg-emerald-500'}`}
+                            style={{ left: `${startPct}%`, width: `${Math.max(2, endPct - startPct)}%` }}
+                          />
+                        )}
+                        {!h.is_closed && isOvernight && (
+                          <>
+                            <div
+                              className={`absolute top-0 bottom-0 rounded-r-full transition-all ${isToday ? 'bg-brand-orange' : 'bg-brand-purple'}`}
+                              style={{ left: `${startPct}%`, right: 0 }}
+                            />
+                            <div
+                              className={`absolute top-0 bottom-0 rounded-l-full transition-all ${isToday ? 'bg-brand-orange' : 'bg-brand-purple'}`}
+                              style={{ left: 0, width: `${Math.max(2, endPct)}%` }}
+                            />
+                          </>
+                        )}
+                      </div>
+                      <div className="relative h-3 font-body text-[9px] text-[#9A968A] leading-none">
+                        <span className="absolute left-0">12a</span>
+                        <span className="absolute left-[25%] -translate-x-1/2">6a</span>
+                        <span className="absolute left-[50%] -translate-x-1/2 font-medium text-[#787468]">12p</span>
+                        <span className="absolute left-[75%] -translate-x-1/2">6p</span>
+                        <span className="absolute right-0">12a</span>
+                      </div>
+                    </div>
+
+                    {/* Quick Copy Actions */}
+                    <div className="flex items-center justify-end gap-1.5 shrink-0">
+                      {h.day_of_week === 1 && (
+                        <button
+                          type="button"
+                          onClick={() => copyRowToWeekdays(h)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-surface-muted border border-brand-light font-label text-[11px] font-medium text-[#4A473F] transition-colors whitespace-nowrap"
+                          title="Copy Monday's hours to Mon–Fri"
+                        >
+                          <span className="material-symbols-outlined text-[14px]">date_range</span>
+                          Mon–Fri
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => copyRowToAll(h)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-subtle hover:bg-orange-tint border border-brand-light hover:border-brand-orange/35 font-label text-[11px] font-medium text-[#6E6B5E] hover:text-brand-orange transition-colors whitespace-nowrap"
+                        title={`Copy ${DAYS[h.day_of_week]}'s hours to all 7 days`}
+                      >
+                        <span className="material-symbols-outlined text-[14px]">content_copy</span>
+                        Copy all
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Bottom Save Footer */}
+        <div className="px-5 py-4 border-t border-brand-light bg-surface-subtle/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="font-body text-xs text-muted-text">
+            {isDirty ? (
+              <span className="text-amber-700 font-medium">You have unsaved schedule changes.</span>
+            ) : (
+              <span>All operating hours are synced with your live storefront.</span>
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {isDirty && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setHours(initialHours);
+                  setErrorMsg('');
+                  setSavedMsg('');
+                }}
+                className="px-4 py-2.5 rounded-full bg-brand-white border border-brand-light hover:border-brand-dark font-label text-xs font-semibold text-brand-dark transition-colors"
+              >
+                Discard
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving || loading}
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-brand-orange hover:bg-orange-hover disabled:opacity-60 text-white font-label text-xs font-bold shadow-sm transition-colors"
+            >
+              <span className={`material-symbols-outlined text-[16px] ${saving ? 'animate-spin' : ''}`}>
+                {saving ? 'progress_activity' : 'save'}
+              </span>
+              {saving ? 'Saving Hours…' : 'Save Operating Hours'}
+            </button>
+          </div>
+        </div>
       </div>
     </form>
   );

@@ -81,6 +81,27 @@ const AuthCardShell: React.FC<{ title: string; subtitle: string; children: React
 export const LoginPage: React.FC = () => {
   const { user, login, loginWithGoogle, loginWithApple } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const getReturnTo = () => {
+    const stateReturn = (location.state as { returnTo?: string } | null)?.returnTo;
+    if (stateReturn && stateReturn.startsWith('/')) return stateReturn;
+    try {
+      const stored = sessionStorage.getItem('decuise_return_to');
+      if (stored && stored.startsWith('/')) return stored;
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  };
+  const consumeReturnTo = (fallback: string) => {
+    const target = getReturnTo();
+    try {
+      sessionStorage.removeItem('decuise_return_to');
+    } catch {
+      // ignore storage errors
+    }
+    return target || fallback;
+  };
   const [mode, setMode] = useState<'main' | 'email'>('main');
   const [otpEmail, setOtpEmail] = useState('');
   const [email, setEmail] = useState('');
@@ -94,7 +115,7 @@ export const LoginPage: React.FC = () => {
   // If user returns from native Google/Apple redirect sign-in, proceed automatically
   React.useEffect(() => {
     if (user) {
-      navigate('/onboarding/name', { replace: true });
+      navigate(consumeReturnTo('/onboarding/name'), { replace: true });
     }
   }, [user, navigate]);
 
@@ -106,7 +127,7 @@ export const LoginPage: React.FC = () => {
     setLoading(true);
     try {
       await login(email, password);
-      navigate('/');
+      navigate(consumeReturnTo('/'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
       if (err instanceof AccountAlreadyExistsError || isAccountExistsMessage(msg)) {
@@ -128,7 +149,7 @@ export const LoginPage: React.FC = () => {
       sessionStorage.removeItem('decuise_pending_email');
       sessionStorage.removeItem('decuise_pending_password');
       if (done) {
-        navigate('/onboarding/name');
+        navigate(consumeReturnTo('/onboarding/name'));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
@@ -154,7 +175,7 @@ export const LoginPage: React.FC = () => {
       sessionStorage.removeItem('decuise_pending_email');
       sessionStorage.removeItem('decuise_pending_password');
       if (done) {
-        navigate('/onboarding/name');
+        navigate(consumeReturnTo('/onboarding/name'));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Apple Sign-In failed';

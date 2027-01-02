@@ -138,8 +138,17 @@ export const CartAndCheckoutPage: React.FC = () => {
     );
   }
 
+  const redirectToLoginForCart = () => {
+    try {
+      sessionStorage.setItem('decuise_return_to', '/cart');
+    } catch {
+      // ignore storage errors
+    }
+    navigate('/login', { state: { returnTo: '/cart' } });
+  };
+
   const handlePlaceOrder = async () => {
-    if (!user) return navigate('/login');
+    if (!user) return redirectToLoginForCart();
     if (!addressId) return setError('Please select or add a delivery address.');
     setError('');
     setPlacing(true);
@@ -316,7 +325,7 @@ export const CartAndCheckoutPage: React.FC = () => {
             {addresses.length === 0 ? (
               <button
                 type="button"
-                onClick={() => navigate(user ? '/addresses' : '/login')}
+                onClick={() => (user ? navigate('/addresses') : redirectToLoginForCart())}
                 className="w-full p-4 rounded-xl border border-dashed border-brand-orange/50 bg-orange-tint/20 hover:bg-orange-tint/35 transition-colors flex items-center gap-3 text-left"
               >
                 <span className="w-10 h-10 rounded-xl bg-brand-orange/15 text-brand-orange inline-flex items-center justify-center shrink-0">
@@ -791,6 +800,22 @@ export const CartAndCheckoutPage: React.FC = () => {
             </div>
           )}
 
+          {!user && (
+            <div className="rounded-xl bg-orange-tint/40 border border-brand-orange/30 p-3.5 flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-[20px] text-brand-orange shrink-0 mt-0.5">
+                lock
+              </span>
+              <div className="min-w-0">
+                <div className="font-label text-xs font-bold text-brand-dark">
+                  Sign in required to place your order
+                </div>
+                <p className="font-body text-[11px] text-muted-text mt-0.5 leading-snug">
+                  Your cart is saved. Sign in to add your delivery address and complete payment securely.
+                </p>
+              </div>
+            </div>
+          )}
+
           {error && <p className="font-body text-body-sm text-error">{error}</p>}
 
           <button
@@ -799,7 +824,7 @@ export const CartAndCheckoutPage: React.FC = () => {
             onClick={() => void handlePlaceOrder()}
             className="w-full py-3.5 rounded-full bg-brand-orange text-on-brand-orange font-label text-label-lg hover:bg-orange-hover disabled:opacity-50 transition-colors"
           >
-            {placing ? 'Placing order...' : 'Place Order'}
+            {placing ? 'Placing order...' : !user ? 'Sign in to Place Order' : 'Place Order'}
           </button>
         </div>
       </div>

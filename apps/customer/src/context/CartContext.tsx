@@ -1,5 +1,29 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { CartItemInput } from '@decuise/shared-types';
+
+const CART_STORAGE_KEY = 'decuise_cart_v1';
+
+interface StoredCart {
+  restaurantId: string | null;
+  restaurantName: string | null;
+  items: LocalCartItem[];
+}
+
+function loadStoredCart(): StoredCart {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return { restaurantId: null, restaurantName: null, items: [] };
+    const parsed = JSON.parse(raw) as Partial<StoredCart>;
+    if (!Array.isArray(parsed.items)) return { restaurantId: null, restaurantName: null, items: [] };
+    return {
+      restaurantId: typeof parsed.restaurantId === 'string' ? parsed.restaurantId : null,
+      restaurantName: typeof parsed.restaurantName === 'string' ? parsed.restaurantName : null,
+      items: parsed.items,
+    };
+  } catch {
+    return { restaurantId: null, restaurantName: null, items: [] };
+  }
+}
 
 export interface LocalCartItem extends CartItemInput {
   name: string;
@@ -20,9 +44,22 @@ interface CartContextValue {
 const CartContext = createContext<CartContextValue | null>(null);
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [restaurantId, setRestaurantId] = useState<string | null>(null);
-  const [restaurantName, setRestaurantName] = useState<string | null>(null);
-  const [items, setItems] = useState<LocalCartItem[]>([]);
+  const initial = loadStoredCart();
+  const [restaurantId, setRestaurantId] = useState<string | null>(initial.restaurantId);
+  const [restaurantName, setRestaurantName] = useState<string | null>(initial.restaurantName);
+  const [items, setItems] = useState<LocalCartItem[]>(initial.items);
+
+  useEffect(() => {
+    try {
+      if (items.length === 0) {
+        localStorage.removeItem(CART_STORAGE_KEY);
+      } else {
+        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ restaurantId, restaurantName, items }));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [restaurantId, restaurantName, items]);
 
   const addItem = (restId: string, restName: string, item: LocalCartItem) => {
     if (restaurantId && restaurantId !== restId) {
