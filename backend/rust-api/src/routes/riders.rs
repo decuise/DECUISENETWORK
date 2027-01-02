@@ -291,7 +291,7 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
         Vec::new()
     };
 
-    let active_orders = db
+    let mut active_orders = db
         .prepare(
             "SELECT o.*, r.name as restaurant_name, r.address_line1 as restaurant_address, r.phone as restaurant_phone,
                     r.latitude as restaurant_latitude, r.longitude as restaurant_longitude,
@@ -316,6 +316,10 @@ pub async fn rider_dashboard(req: Request, env: &Env) -> Result<Response> {
         .all()
         .await?
         .results::<HashMap<String, serde_json::Value>>()?;
+    for ord in active_orders.iter_mut() {
+        ord.remove("pickup_otp");
+        ord.remove("delivery_otp");
+    }
 
     let earnings = db
         .prepare(
@@ -612,6 +616,7 @@ pub async fn reject_delivery(req: Request, env: &Env, order_id: &str) -> Result<
 pub struct RiderStatusReq {
     pub status: String, // "PICKED_UP" | "OUT_FOR_DELIVERY" | "DELIVERED"
     pub payment_confirmed: Option<bool>,
+    pub otp_pin: Option<String>,
 }
 
 pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str) -> Result<Response> {
@@ -635,7 +640,7 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
 
     let db = get_d1(env)?;
     let order = db
-        .prepare("SELECT id, order_number, customer_id, restaurant_id, rider_id, status, subtotal_minor, delivery_fee_minor, payment_method FROM orders WHERE id = ?1 AND rider_id = ?2 LIMIT 1")
+        .prepare("SELECT id, order_number, customer_id, restaurant_id, rider_id, status, subtotal_minor, delivery_fee_minor, payment_method, pickup_otp, delivery_otp FROM orders WHERE id = ?1 AND rider_id = ?2 LIMIT 1")
         .bind(&[order_id.into(), rider_id.clone().into()])?
         .first::<HashMap<String, serde_json::Value>>(None)
         .await?;
@@ -648,8 +653,30 @@ pub async fn update_delivery_status(mut req: Request, env: &Env, order_id: &str)
     if let Err(err) = validate_order_transition(&current, &target, &user.role) {
         return json_err(400, "INVALID_TRANSITION", &err.to_string());
     }
-    if target == OrderStatus::Delivered && body.payment_confirmed != Some(true) {
-        return json_err(400, "PAYMENT_CONFIRMATION_REQUIRED", "Rider must confirm payment (Cash on Delivery or Online) before completing delivery");
+
+    // Dynamic 6-digit unique-digit OTP verification for Pickup & Delivery
+    if target == OrderStatus::PickedUp {
+        let expected = val_str(order_row.get("pickup_otp"));
+        let submitted = body.otp_pin.as_deref().unwrap_or("").trim();
+        if !crate::utils::is_valid_unique_6_digit_pin(submitted) {
+            return json_err(400, "INVALID_PICKUP_OTP", "Enter the valid 6-digit Pickup PIN from the restaurant.");
+        }
+        if !expected.is_empty() && submitted != expected {
+            return json_err(400, "INVALID_PICKUP_OTP", "Incorrect Pickup PIN. Please ask the restaurant for the 6-digit Pickup OTP.");
+        }
+    }
+    if target == OrderStatus::Delivered {
+        let expected = val_str(order_row.get("delivery_otp"));
+        let submitted = body.otp_pin.as_deref().unwrap_or("").trim();
+        if !crate::utils::is_valid_unique_6_digit_pin(submitted) {
+            return json_err(400, "INVALID_DELIVERY_OTP", "Enter the valid 6-digit Delivery PIN from the customer.");
+        }
+        if !expected.is_empty() && submitted != expected {
+            return json_err(400, "INVALID_DELIVERY_OTP", "Incorrect Delivery PIN. Please ask the customer for their 6-digit Delivery OTP.");
+        }
+        if body.payment_confirmed != Some(true) {
+            return json_err(400, "PAYMENT_CONFIRMATION_REQUIRED", "Rider must confirm payment (Cash on Delivery or Online) before completing delivery");
+        }
     }
 
     let now = now_utc();

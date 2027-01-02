@@ -234,6 +234,7 @@ export interface CartCalculationResponse {
   items: CalculatedCartItem[];
   subtotal_minor: number;
   restaurant_charges_minor: number;
+  packing_charges_minor?: number;
   delivery_fee_minor: number;
   platform_fee_minor: number;
   tax_minor: number;
@@ -285,6 +286,7 @@ export interface Order {
   delivery_address_snapshot: string;
   subtotal_minor: number;
   restaurant_charges_minor: number;
+  packing_charges_minor?: number;
   delivery_fee_minor: number;
   platform_fee_minor: number;
   tax_minor: number;
@@ -294,6 +296,8 @@ export interface Order {
   coupon_code?: string | null;
   special_instructions?: string | null;
   cancellation_reason?: string | null;
+  pickup_otp?: string | null;
+  delivery_otp?: string | null;
   items: OrderItem[];
   status_history?: OrderStatusHistoryEntry[];
   created_at: string;
@@ -411,6 +415,7 @@ export interface PlatformSettings {
   delivery_fee_per_km_minor?: number;
   platform_fee_minor: number;
   platform_fee_bps?: number;
+  packing_charges_minor?: number;
   tax_bps: number;
   min_order_minor: number;
   assignment_timeout_seconds: number;

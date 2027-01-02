@@ -229,6 +229,8 @@ pub struct PlatformSettings {
     pub platform_fee_minor: i64,
     #[serde(default)]
     pub platform_fee_bps: i64,
+    #[serde(default)]
+    pub packing_charges_minor: i64,
     #[serde(default = "default_tax_bps")]
     pub tax_bps: i64,
     #[serde(default = "default_min_order_minor")]
@@ -280,6 +282,7 @@ impl Default for PlatformSettings {
             delivery_fee_per_km_minor: 0,
             platform_fee_minor: 99,
             platform_fee_bps: 0,
+            packing_charges_minor: 0,
             tax_bps: 825,
             min_order_minor: 1000,
             assignment_timeout_seconds: 90,

@@ -669,6 +669,37 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                         </div>
                       )}
 
+                      {o.pickup_otp &&
+                        !['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(o.status) && (
+                          <div className="mt-3 rounded-xl bg-orange-tint/45 border border-brand-orange/35 p-3 flex flex-col gap-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-label text-[10px] font-bold uppercase tracking-wider text-brand-dark">
+                                <span className="material-symbols-outlined text-[15px] text-brand-orange">pin</span>
+                                Rider Pickup PIN (OTP)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigator.clipboard?.writeText(o.pickup_otp || '').catch(() => {})
+                                }
+                                className="font-label text-[11px] font-semibold text-brand-orange hover:underline"
+                              >
+                                Copy
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-6 gap-1.5">
+                              {o.pickup_otp.split('').map((digit, i) => (
+                                <span
+                                  key={i}
+                                  className="h-9 rounded-lg bg-white border border-brand-orange/40 font-mono text-base font-extrabold text-brand-dark flex items-center justify-center shadow-sm"
+                                >
+                                  {digit}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                       {(o.delivery_address_snapshot || o.customer_phone || o.special_instructions) && (
                         <div className="mt-3 pt-2.5 border-t border-brand-light/70 flex flex-col gap-1.5 text-[12px] text-muted-text">
                           {o.delivery_address_snapshot && (
@@ -866,6 +897,40 @@ export const PartnerLiveOrdersPage: React.FC = () => {
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
             </div>
+
+            {selectedOrder.pickup_otp &&
+              !['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(selectedOrder.status) && (
+                <div className="rounded-xl bg-orange-tint/45 border border-brand-orange/35 p-3.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-label text-[11px] font-bold uppercase tracking-wider text-brand-dark">
+                      <span className="material-symbols-outlined text-[16px] text-brand-orange">pin</span>
+                      Rider Pickup PIN (OTP)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigator.clipboard?.writeText(selectedOrder.pickup_otp || '').catch(() => {})
+                      }
+                      className="font-label text-xs font-semibold text-brand-orange hover:underline"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {selectedOrder.pickup_otp.split('').map((digit, i) => (
+                      <span
+                        key={i}
+                        className="h-10 rounded-lg bg-white border border-brand-orange/40 font-mono text-lg font-extrabold text-brand-dark flex items-center justify-center shadow-sm"
+                      >
+                        {digit}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-text">
+                    Share this unique 6-digit PIN with the assigned rider on pickup.
+                  </p>
+                </div>
+              )}
 
             <div className="rounded-xl bg-surface-subtle border border-brand-light p-3.5 flex flex-col gap-1 text-body-sm">
               <div>

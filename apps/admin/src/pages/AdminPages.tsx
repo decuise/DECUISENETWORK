@@ -3139,6 +3139,7 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
         const upiOn = settings.upi_enabled ?? true;
         const codOn = settings.cod_enabled ?? true;
         const delivFeePerKmRs = (settings.delivery_fee_per_km_minor ?? settings.default_delivery_fee_minor ?? 0) / 100;
+        const packingChargesRs = (settings.packing_charges_minor ?? 0) / 100;
         const platPct = (settings.platform_fee_bps ?? 0) / 100;
         const taxPct = (settings.tax_bps ?? 0) / 100;
         const commPct = (settings.default_commission_bps ?? 0) / 100;
@@ -3149,7 +3150,7 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
         const exDeliv = exKm * delivFeePerKmRs;
         const exPlat = exItems * (platPct / 100);
         const exTax = exItems * (taxPct / 100);
-        const exTotal = exItems + exDeliv + exPlat + exTax;
+        const exTotal = exItems + packingChargesRs + exDeliv + exPlat + exTax;
 
         return (
           <div className="flex flex-col gap-5">
@@ -3527,7 +3528,7 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                   <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
                     <label className="block font-label text-xs text-brand-dark mb-2">Delivery Fee (per km)</label>
                     <div className="relative">
@@ -3549,6 +3550,28 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
                       />
                     </div>
                     <span className="text-[11px] text-muted-text mt-1.5 block">Charged proportionally per km</span>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <label className="block font-label text-xs text-brand-dark mb-2">Packing Charges</label>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-label text-sm text-muted-text">₹</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min={0}
+                        value={packingChargesRs}
+                        onChange={(e) => {
+                          const paise = Math.max(0, Math.round((Number(e.target.value) || 0) * 100));
+                          setSettings({
+                            ...settings,
+                            packing_charges_minor: paise,
+                          });
+                        }}
+                        className="w-full rounded-xl bg-surface border border-brand-light pl-8 pr-3 py-2.5 text-sm font-bold text-brand-dark tabular-nums focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <span className="text-[11px] text-muted-text mt-1.5 block">Flat charge per order</span>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-surface-subtle border border-brand-light">
@@ -3626,6 +3649,7 @@ export const AdminFinanceAndConfigPage: React.FC<{ mode?: 'finance' | 'config' |
                   </div>
                   <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
                     <span>Items: <strong>₹{exItems.toFixed(2)}</strong></span>
+                    <span>Packing: <strong>₹{packingChargesRs.toFixed(2)}</strong></span>
                     <span>Delivery: <strong>₹{exDeliv.toFixed(2)}</strong></span>
                     <span>Platform: <strong>₹{exPlat.toFixed(2)}</strong></span>
                     <span>GST: <strong>₹{exTax.toFixed(2)}</strong></span>

@@ -328,6 +328,7 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
         None
     };
 
+    let packing_charges_minor = settings.packing_charges_minor.max(0);
     let mut totals = calculate_order_totals(
         &priced,
         pkg_fee,
@@ -336,10 +337,12 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
         settings.tax_bps,
         coupon.as_ref(),
     );
+    totals.total_minor = (totals.total_minor + packing_charges_minor).max(0);
     let applied_coupon = if let Some((offer_code, offer_disc)) = rest_offer {
         totals.discount_minor = offer_disc;
         totals.total_minor = (totals.subtotal_minor
             + totals.restaurant_charges_minor
+            + packing_charges_minor
             + totals.delivery_fee_minor
             + totals.platform_fee_minor
             + totals.tax_minor
@@ -356,6 +359,7 @@ pub async fn calculate_cart(mut req: Request, env: &Env) -> Result<Response> {
             "items": priced,
             "subtotal_minor": totals.subtotal_minor,
             "restaurant_charges_minor": totals.restaurant_charges_minor,
+            "packing_charges_minor": packing_charges_minor,
             "delivery_fee_minor": totals.delivery_fee_minor,
             "platform_fee_minor": totals.platform_fee_minor,
             "tax_minor": totals.tax_minor,
@@ -455,9 +459,10 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
         None
     };
 
+    let packing_charges_minor = settings.packing_charges_minor.max(0);
     let mut totals = calculate_order_totals(
         &priced,
-        pkg_fee,
+        pkg_fee + packing_charges_minor,
         delivery_fee_minor,
         platform_fee_minor,
         settings.tax_bps,
@@ -495,10 +500,12 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
     let order_number = format!("DEC-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
     let now = now_utc();
     let payment_status = "PENDING";
+    let pickup_otp = crate::utils::generate_unique_6_digit_pin(None);
+    let delivery_otp = crate::utils::generate_unique_6_digit_pin(Some(&pickup_otp));
 
     db.prepare(
-        "INSERT INTO orders (id, order_number, idempotency_key, customer_id, restaurant_id, status, payment_status, payment_method, delivery_address_snapshot, subtotal_minor, restaurant_charges_minor, delivery_fee_minor, platform_fee_minor, tax_minor, discount_minor, total_minor, currency, coupon_code, special_instructions, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)"
+        "INSERT INTO orders (id, order_number, idempotency_key, customer_id, restaurant_id, status, payment_status, payment_method, delivery_address_snapshot, subtotal_minor, restaurant_charges_minor, delivery_fee_minor, platform_fee_minor, tax_minor, discount_minor, total_minor, currency, coupon_code, special_instructions, pickup_otp, delivery_otp, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'PENDING', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)"
     )
     .bind(&[
         order_id.clone().into(),
@@ -519,6 +526,8 @@ pub async fn place_order(mut req: Request, env: &Env) -> Result<Response> {
         settings.currency.clone().into(),
         applied_coupon_code.into(),
         body.special_instructions.unwrap_or_default().into(),
+        pickup_otp.into(),
+        delivery_otp.into(),
         now.clone().into(),
     ])?
     .run()
@@ -669,7 +678,7 @@ pub async fn list_orders(req: Request, env: &Env) -> Result<Response> {
             .all()
             .await?
         }
-        r if r.is_admin() => {
+        ref r if r.is_admin() => {
             db.prepare(
                 "SELECT o.*, r.name as restaurant_name, u.full_name as customer_name FROM orders o JOIN restaurants r ON o.restaurant_id = r.id JOIN users u ON o.customer_id = u.id ORDER BY o.created_at DESC LIMIT 100"
             )
@@ -679,7 +688,46 @@ pub async fn list_orders(req: Request, env: &Env) -> Result<Response> {
         _ => return json_err(403, "FORBIDDEN", "Access denied"),
     };
 
-    json_ok(res.results::<HashMap<String, serde_json::Value>>()?, 200)
+    let mut rows = res.results::<HashMap<String, serde_json::Value>>()?;
+    for row in rows.iter_mut() {
+        let mut p_otp = val_str(row.get("pickup_otp"));
+        let mut d_otp = val_str(row.get("delivery_otp"));
+        let mut backfilled = false;
+        if !crate::utils::is_valid_unique_6_digit_pin(&p_otp) {
+            p_otp = crate::utils::generate_unique_6_digit_pin(if crate::utils::is_valid_unique_6_digit_pin(&d_otp) { Some(&d_otp) } else { None });
+            backfilled = true;
+        }
+        if !crate::utils::is_valid_unique_6_digit_pin(&d_otp) || d_otp == p_otp {
+            d_otp = crate::utils::generate_unique_6_digit_pin(Some(&p_otp));
+            backfilled = true;
+        }
+        if backfilled {
+            let oid = val_str(row.get("id"));
+            if !oid.is_empty() {
+                let _ = db
+                    .prepare("UPDATE orders SET pickup_otp = ?1, delivery_otp = ?2 WHERE id = ?3")
+                    .bind(&[p_otp.clone().into(), d_otp.clone().into(), oid.into()])?
+                    .run()
+                    .await;
+            }
+        }
+        row.insert("pickup_otp".to_string(), serde_json::Value::String(p_otp));
+        row.insert("delivery_otp".to_string(), serde_json::Value::String(d_otp));
+        match user.role {
+            UserRole::Customer => {
+                row.remove("pickup_otp");
+            }
+            UserRole::RestaurantOwner | UserRole::RestaurantStaff => {
+                row.remove("delivery_otp");
+            }
+            UserRole::Rider => {
+                row.remove("pickup_otp");
+                row.remove("delivery_otp");
+            }
+            _ => {}
+        }
+    }
+    json_ok(rows, 200)
 }
 
 pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Result<Response> {
@@ -734,7 +782,7 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
                 false
             }
         }
-        r if r.is_admin() => true,
+        ref r if r.is_admin() => true,
         _ => false,
     };
 
@@ -801,6 +849,39 @@ pub async fn get_order_details(req: Request, env: &Env, order_id: &str) -> Resul
     }
 
     let mut result = order_row;
+    let mut p_otp = val_str(result.get("pickup_otp"));
+    let mut d_otp = val_str(result.get("delivery_otp"));
+    let mut otp_backfilled = false;
+    if !crate::utils::is_valid_unique_6_digit_pin(&p_otp) {
+        p_otp = crate::utils::generate_unique_6_digit_pin(if crate::utils::is_valid_unique_6_digit_pin(&d_otp) { Some(&d_otp) } else { None });
+        otp_backfilled = true;
+    }
+    if !crate::utils::is_valid_unique_6_digit_pin(&d_otp) || d_otp == p_otp {
+        d_otp = crate::utils::generate_unique_6_digit_pin(Some(&p_otp));
+        otp_backfilled = true;
+    }
+    if otp_backfilled {
+        let _ = db
+            .prepare("UPDATE orders SET pickup_otp = ?1, delivery_otp = ?2 WHERE id = ?3")
+            .bind(&[p_otp.clone().into(), d_otp.clone().into(), order_id.into()])?
+            .run()
+            .await;
+    }
+    result.insert("pickup_otp".to_string(), serde_json::Value::String(p_otp));
+    result.insert("delivery_otp".to_string(), serde_json::Value::String(d_otp));
+    match user.role {
+        UserRole::Customer => {
+            result.remove("pickup_otp");
+        }
+        UserRole::RestaurantOwner | UserRole::RestaurantStaff => {
+            result.remove("delivery_otp");
+        }
+        UserRole::Rider => {
+            result.remove("pickup_otp");
+            result.remove("delivery_otp");
+        }
+        _ => {}
+    }
     if let Some(trk) = latest_tracking {
         if let Some(lat) = trk.get("latitude").cloned() {
             result.insert("rider_latitude".to_string(), lat);

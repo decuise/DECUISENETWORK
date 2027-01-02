@@ -1878,6 +1878,13 @@ export const PartnerOrdersPage: React.FC = () => {
                         <div className="text-[11px] text-muted-text mt-0.5">
                           {formatPartnerOrderDate(o.created_at)} · {formatPartnerOrderTime(o.created_at)}
                         </div>
+                        {o.pickup_otp &&
+                          !['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(o.status) && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-tint/60 border border-brand-orange/30 font-mono text-[10px] font-bold text-brand-orange tracking-wider">
+                              <span>PIN:</span>
+                              <span>{o.pickup_otp}</span>
+                            </div>
+                          )}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -2008,6 +2015,45 @@ export const PartnerOrdersPage: React.FC = () => {
                   </span>
                 </div>
               )}
+
+              {/* Dynamic 6-digit Pickup OTP for Rider Handover */}
+              {selectedOrder.pickup_otp &&
+                !['PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'].includes(selectedOrder.status) && (
+                  <section className="rounded-2xl bg-orange-tint/40 border border-brand-orange/35 p-4 flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[18px] text-brand-orange">pin</span>
+                        <h4 className="font-label text-[11px] font-bold uppercase tracking-wider text-brand-dark">
+                          Rider Pickup PIN (OTP)
+                        </h4>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigator.clipboard
+                            ?.writeText(selectedOrder.pickup_otp || '')
+                            .then(() => showToast('Pickup PIN copied.'), () => {})
+                        }
+                        className="text-[11px] font-label font-semibold text-brand-orange hover:underline"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {selectedOrder.pickup_otp.split('').map((digit, i) => (
+                        <span
+                          key={i}
+                          className="flex-1 h-11 rounded-xl bg-white border border-brand-orange/40 font-mono text-xl font-extrabold text-brand-dark flex items-center justify-center shadow-sm"
+                        >
+                          {digit}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-muted-text">
+                      Share this unique 6-digit PIN only with the assigned rider when handing over the order.
+                    </p>
+                  </section>
+                )}
 
               {/* Customer & Delivery Info */}
               <section className="rounded-2xl bg-brand-white border border-brand-light p-4 flex flex-col gap-2.5 text-xs">

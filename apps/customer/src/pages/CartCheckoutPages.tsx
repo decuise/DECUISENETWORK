@@ -809,6 +809,7 @@ export const CartAndCheckoutPage: React.FC = () => {
           {totals && (
             <div className="border-t border-brand-light pt-4 flex flex-col gap-2 font-body text-body-md tabular-nums">
               <div className="flex justify-between"><span>Item Subtotal</span><span>{formatMoney(totals.subtotal_minor)}</span></div>
+              <div className="flex justify-between"><span>Packing Charges</span><span>{formatMoney(totals.packing_charges_minor ?? 0)}</span></div>
               <div className="flex justify-between"><span>Restaurant Charges</span><span>{formatMoney(totals.restaurant_charges_minor)}</span></div>
               <div className="flex justify-between">
                 <span>

@@ -14,6 +14,46 @@ pub fn new_id(prefix: &str) -> String {
     format!("{}_{}", prefix, uuid::Uuid::new_v4().simple())
 }
 
+/// Generates a random 6-digit PIN where NO two digits are the same.
+/// Optionally ensures the generated PIN differs from `exclude`.
+pub fn generate_unique_6_digit_pin(exclude: Option<&str>) -> String {
+    for _ in 0..16 {
+        let mut digits = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let b = *uuid::Uuid::new_v4().as_bytes();
+        // Fisher-Yates shuffle driven by random UUIDv4 bytes
+        for i in (1..digits.len()).rev() {
+            let j = (b[i % b.len()] as usize) % (i + 1);
+            digits.swap(i, j);
+        }
+        let pin: String = digits[..6].iter().map(|d| char::from(b'0' + *d)).collect();
+        if Some(pin.as_str()) != exclude {
+            return pin;
+        }
+    }
+    // Fallback deterministic permutation if UUID collision ever occurred
+    if exclude == Some("482917") {
+        "935160".to_string()
+    } else {
+        "482917".to_string()
+    }
+}
+
+pub fn is_valid_unique_6_digit_pin(pin: &str) -> bool {
+    let bytes = pin.as_bytes();
+    if bytes.len() != 6 || !bytes.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut seen = [false; 10];
+    for b in bytes {
+        let idx = (b - b'0') as usize;
+        if seen[idx] {
+            return false;
+        }
+        seen[idx] = true;
+    }
+    true
+}
+
 pub fn json_ok<T: Serialize>(data: T, status: u16) -> Result<Response> {
     let body = serde_json::to_string(&ApiResponse::ok(data))
         .map_err(|e| Error::RustError(e.to_string()))?;

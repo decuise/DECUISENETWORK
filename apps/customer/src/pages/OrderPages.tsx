@@ -1191,6 +1191,42 @@ export const OrderTrackingPage: React.FC = () => {
             </div>
           )}
 
+          {/* Dynamic 6-digit Delivery OTP PIN */}
+          {!isCancelled && !isDelivered && order.delivery_otp && (
+            <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-xl bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-[18px]">pin</span>
+                  </span>
+                  <div>
+                    <h2 className="font-headline text-sm font-bold text-brand-dark">Delivery Verification PIN</h2>
+                    <p className="font-body text-[11px] text-muted-text">
+                      Share this unique 6-digit PIN with your rider only when you receive your order.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(order.delivery_otp || '').catch(() => {})}
+                  className="px-3 py-1.5 rounded-full bg-white border border-emerald-300 text-emerald-700 font-label text-xs font-semibold hover:bg-emerald-50 shrink-0"
+                >
+                  Copy
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                {order.delivery_otp.split('').map((digit, i) => (
+                  <span
+                    key={i}
+                    className="flex-1 h-12 rounded-xl bg-white border border-emerald-300 font-mono text-2xl font-extrabold text-brand-dark flex items-center justify-center shadow-sm"
+                  >
+                    {digit}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Hero Map Card */}
           {!isCancelled && (
             <div className="relative rounded-2xl overflow-hidden border border-brand-light bg-surface shadow-sm">

@@ -5,6 +5,7 @@ import { formatMoney } from '@decuise/validation';
 import { apiClient } from '../lib/env';
 import { useAuth } from '../context/AuthContext';
 import { RiderShell } from '../components/RiderShell';
+import { OtpPinBoxes } from '../components/OtpPinBoxes';
 import { RiderRouteMap } from '../components/RiderRouteMap';
 import { AvailableOrder, AvailableOrderCard } from '../components/AvailableOrderCard';
 import { useOrderAlertSound } from '../lib/useOrderAlertSound';
@@ -1173,6 +1174,8 @@ export const RiderDashboardPage: React.FC = () => {
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'sharing' | 'denied' | 'error'>('idle');
   const [lastPingAt, setLastPingAt] = useState<string | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]); // stores assignment_id (or order.id fallback)
+  const [pickupPinMap, setPickupPinMap] = useState<Record<string, string>>({});
+  const [deliveryPinMap, setDeliveryPinMap] = useState<Record<string, string>>({});
   const lastSentRef = useRef<number>(0);
 
   // Grab rider's current GPS once on load so pickup distances show immediately on incoming requests
@@ -1407,13 +1410,28 @@ export const RiderDashboardPage: React.FC = () => {
     }
   };
 
-  const advanceStatus = async (orderId: string, status: string, paymentConfirmed?: boolean) => {
+  const advanceStatus = async (orderId: string, status: string, paymentConfirmed?: boolean, otpPin?: string) => {
     setError('');
     try {
       await apiClient.post(`/api/v1/riders/deliveries/${orderId}/status`, {
         status,
         payment_confirmed: paymentConfirmed,
+        otp_pin: otpPin?.trim() || undefined,
       });
+      if (status === 'PICKED_UP') {
+        setPickupPinMap((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+      }
+      if (status === 'DELIVERED') {
+        setDeliveryPinMap((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update delivery status');
@@ -1666,16 +1684,38 @@ export const RiderDashboardPage: React.FC = () => {
               </div>
 
               {/* Status Action Buttons */}
-              {o.status === 'RIDER_ASSIGNED' && (
-                <button
-                  type="button"
-                  onClick={() => void advanceStatus(o.id, 'PICKED_UP')}
-                  className="w-full py-3.5 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition inline-flex items-center justify-center gap-2"
-                >
-                  <span className="material-symbols-outlined text-[18px]">shopping_bag</span>
-                  <span>Confirm Pickup</span>
-                </button>
-              )}
+              {o.status === 'RIDER_ASSIGNED' && (() => {
+                const pPin = (pickupPinMap[o.id] || '').replace(/\D/g, '').slice(0, 6);
+                const validPin = pPin.length === 6 && new Set(pPin).size === 6;
+                return (
+                  <div className="flex flex-col gap-3 p-3.5 rounded-2xl bg-orange-tint/30 border border-brand-orange/30">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-label text-xs font-bold text-brand-dark">
+                        <span className="material-symbols-outlined text-[16px] text-brand-orange">pin</span>
+                        Restaurant Pickup PIN
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold text-muted-text">
+                        {pPin.length}/6 digits
+                      </span>
+                    </div>
+                    <OtpPinBoxes
+                      value={pPin}
+                      onChange={(next) => setPickupPinMap((prev) => ({ ...prev, [o.id]: next }))}
+                      accent="orange"
+                      ariaLabel="Restaurant Pickup PIN"
+                    />
+                    <button
+                      type="button"
+                      disabled={!validPin}
+                      onClick={() => void advanceStatus(o.id, 'PICKED_UP', undefined, pPin)}
+                      className="w-full py-3.5 rounded-full bg-brand-orange text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-45 disabled:shadow-none inline-flex items-center justify-center gap-2"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">shopping_bag</span>
+                      <span>Verify PIN &amp; Confirm Pickup</span>
+                    </button>
+                  </div>
+                );
+              })()}
               {o.status === 'PICKED_UP' && (
                 <button
                   type="button"
@@ -1686,51 +1726,73 @@ export const RiderDashboardPage: React.FC = () => {
                   <span>Start Delivery</span>
                 </button>
               )}
-              {o.status === 'OUT_FOR_DELIVERY' && (
-                <div className="flex flex-col gap-3 p-3.5 rounded-2xl bg-surface-subtle border border-brand-light">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${
-                          isCOD
-                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        }`}
-                      >
-                        {isCOD ? 'Cash on Delivery' : 'Online Payment'}
+              {o.status === 'OUT_FOR_DELIVERY' && (() => {
+                const dPin = (deliveryPinMap[o.id] || '').replace(/\D/g, '').slice(0, 6);
+                const validPin = dPin.length === 6 && new Set(dPin).size === 6;
+                return (
+                  <div className="flex flex-col gap-3 p-3.5 rounded-2xl bg-surface-subtle border border-brand-light">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full font-label text-[10px] font-bold uppercase ${
+                            isCOD
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          }`}
+                        >
+                          {isCOD ? 'Cash on Delivery' : 'Online Payment'}
+                        </span>
+                        <span className="text-xs text-muted-text">To Collect</span>
+                      </div>
+                      <span className="font-headline text-lg font-bold text-brand-dark tabular-nums">
+                        {formatMoney(o.total_minor)}
                       </span>
-                      <span className="text-xs text-muted-text">To Collect</span>
                     </div>
-                    <span className="font-headline text-lg font-bold text-brand-dark tabular-nums">
-                      {formatMoney(o.total_minor)}
-                    </span>
+
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-label text-xs font-bold text-brand-dark">
+                          <span className="material-symbols-outlined text-[16px] text-emerald-600">pin</span>
+                          Customer Delivery PIN
+                        </span>
+                        <span className="font-mono text-[10px] font-semibold text-muted-text">
+                          {dPin.length}/6 digits
+                        </span>
+                      </div>
+                      <OtpPinBoxes
+                        value={dPin}
+                        onChange={(next) => setDeliveryPinMap((prev) => ({ ...prev, [o.id]: next }))}
+                        accent="emerald"
+                        ariaLabel="Customer Delivery PIN"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-surface border border-brand-light cursor-pointer hover:border-brand-orange/60 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(paymentConfirmedMap[o.id])}
+                        onChange={(e) => setPaymentConfirmedMap((prev) => ({ ...prev, [o.id]: e.target.checked }))}
+                        className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <span className="font-body text-xs text-brand-dark leading-relaxed">
+                        {isCOD
+                          ? `I confirm Cash on Delivery (${formatMoney(o.total_minor)}) collected from customer`
+                          : `I confirm Online Payment (${formatMoney(o.total_minor)}) is verified & completed`}
+                      </span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={!paymentConfirmedMap[o.id] || !validPin}
+                      onClick={() => void advanceStatus(o.id, 'DELIVERED', Boolean(paymentConfirmedMap[o.id]), dPin)}
+                      className="w-full py-3.5 rounded-full bg-emerald-600 text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-45 disabled:shadow-none inline-flex items-center justify-center gap-2"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                      <span>Verify PIN &amp; Complete Delivery</span>
+                    </button>
                   </div>
-
-                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-surface border border-brand-light cursor-pointer hover:border-brand-orange/60 transition-colors">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(paymentConfirmedMap[o.id])}
-                      onChange={(e) => setPaymentConfirmedMap((prev) => ({ ...prev, [o.id]: e.target.checked }))}
-                      className="w-4 h-4 mt-0.5 accent-emerald-600 shrink-0"
-                    />
-                    <span className="font-body text-xs text-brand-dark leading-relaxed">
-                      {isCOD
-                        ? `I confirm Cash on Delivery (${formatMoney(o.total_minor)}) collected from customer`
-                        : `I confirm Online Payment (${formatMoney(o.total_minor)}) is verified & completed`}
-                    </span>
-                  </label>
-
-                  <button
-                    type="button"
-                    disabled={!paymentConfirmedMap[o.id]}
-                    onClick={() => void advanceStatus(o.id, 'DELIVERED', Boolean(paymentConfirmedMap[o.id]))}
-                    className="w-full py-3.5 rounded-full bg-emerald-600 text-white font-label text-sm font-bold shadow-md hover:brightness-105 active:scale-[0.99] transition disabled:opacity-45 disabled:shadow-none inline-flex items-center justify-center gap-2"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">check_circle</span>
-                    <span>Confirm Payment &amp; Complete Delivery</span>
-                  </button>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </section>
         );
